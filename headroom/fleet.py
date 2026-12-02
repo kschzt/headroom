@@ -17,10 +17,9 @@ import subprocess
 import threading
 import time
 
-from .tui import WINDOWS, Canvas, level
+from .tui import LEFT, WINDOWS, Canvas, level
 from .util import fbytes, fdur
 
-ROWS_PER_HOST = 6
 CHARTS = (("cpu", "CPU"), ("l1", "LOAD"), ("mem", "MEM"), ("disk", "DISK"))
 
 
@@ -52,7 +51,7 @@ class Host:
 
 class FleetUI:
     def __init__(self, scr, targets, args):
-        self.c = Canvas(scr, args.ascii)
+        self.c = Canvas(scr, args.ascii, color=getattr(args, "color", True))
         self.hosts = [Host(name, target) for name, target in targets]
         self.win = next((i for i, w in enumerate(WINDOWS) if w[0] == args.window), 4)
         self.sel, self.lock, self.tabs, self.row_at = 0, threading.Lock(), [], {}
@@ -64,7 +63,7 @@ class FleetUI:
                 return
             host.busy = True
         name, span = WINDOWS[self.win]
-        cols = max(20, self.c.size()[1] - 14)
+        cols = max(20, self.c.size()[1] - LEFT - 1)
         cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", host.target,
                "headroom --summary --window %s --cols %d" % (name, cols)]
 
@@ -87,6 +86,15 @@ class FleetUI:
         threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------------ drawing
+    def layout(self, H):
+        """(rows per chart strip, rows per host, first host shown, hosts shown) for this height."""
+        avail, n = H - 2, max(1, len(self.hosts))
+        strip = max(1, min(6, (avail // n - 3) // len(CHARTS)))    # header + busiest + spacer
+        block = 3 + strip * len(CHARTS)
+        shown = max(1, avail // block)
+        first = min(max(0, self.sel - shown + 1), max(0, n - shown))
+        return strip, block, first, shown
+
     def draw(self):
         c, a = self.c, self.c.a
         c.scr.erase()
@@ -99,45 +107,45 @@ class FleetUI:
             x = c.put(0, x, " %s " % name, a["tab"] if i == self.win else a["header"])
             self.tabs.append((x0, x, i))
         c.put(0, W - 10, time.strftime("%H:%M:%S "), a["header"])
+        strip, block, first, shown = self.layout(H)
         self.row_at = {}
         with self.lock:
             hosts = [(h.name, h.data, h.error, h.busy) for h in self.hosts]
-        for i, (name, d, error, busy) in enumerate(hosts):
-            y = 1 + i * ROWS_PER_HOST
-            if y + ROWS_PER_HOST > H - 1:
-                break
-            for r in range(ROWS_PER_HOST):
+        for slot, i in enumerate(range(first, min(len(hosts), first + shown))):
+            y = 1 + slot * block
+            for r in range(block):
                 self.row_at[y + r] = i
-            self.host_block(y, W, name, d, error, busy, selected=(i == self.sel))
-        c.put(H - 1, 0, " up/down select   enter open   1-9 wheel window   r refresh   q quit", a["dim"])
+            self.host_block(y, W, strip, *hosts[i], selected=(i == self.sel))
+        more = "   (%d-%d of %d)" % (first + 1, first + shown, len(hosts)) if shown < len(hosts) else ""
+        c.put(H - 1, 0, " up/down select   enter open   1-9 wheel window   r refresh   q quit" + more, a["dim"])
         c.scr.refresh()
 
-    def host_block(self, y, W, name, d, error, busy, selected):
+    def host_block(self, y, W, strip, name, d, error, busy, selected):
         c, a = self.c, self.c.a
-        sel = a["selected"] if selected else 0
-        c.fill(y, sel)
-        x = c.put(y, 1, (c.g["cursor"] if selected else " ") + " " + name, sel | a["bold"])
+        x = c.put(y, 0, (" " + c.g["cursor"] + " " if selected else "   "))
+        x = c.put(y, x, " %s " % name, a["tab"] if selected else a["bold"])
         if d:
-            real = "  (%s)" % d["host"] if d["host"] != name else ""
+            real = " (%s)" % d["host"] if d["host"] != name else ""
             x = c.put(y, x, "%s  %d cpu  %s  up %s" % (real, d["ncpu"], fbytes(d["mem"]), fdur(d.get("uptime", 0))),
-                      sel | a["dim"])
-            for f, name in CHARTS:
+                      a["dim"])
+            for f, label in CHARTS:
                 st = d["stats"].get(f)
                 if st:
-                    x = c.put(y, x, "   %s peak " % name.lower(), sel | a["dim"])
-                    text = "%.1f" % st["peak"] if f == "l1" else "%.0f%%" % st["peak"]
-                    x = c.put(y, x, text, sel | a[self.color(f, st["peak"], d["ncpu"])] | a["bold"])
+                    x = c.put(y, x, "   %s peak " % label.lower(), a["dim"])
+                    x = c.put(y, x, "%.1f" % st["peak"] if f == "l1" else "%.0f%%" % st["peak"],
+                              a[self.color(f, st["peak"], d["ncpu"])] | a["bold"])
             if d.get("ooms"):
-                c.put(y, x, "   OOM kills %d" % d["ooms"], sel | a["r"] | a["bold"])
+                x = c.put(y, x, "   OOM kills %d" % d["ooms"], a["r"] | a["bold"])
         if busy:
-            c.put(y, W - 12, " fetching..", sel | a["dim"])
+            c.put(y, W - 12, " fetching..", a["dim"])
         if error:
-            c.put(y + 1, 4, "error: " + error, a["r"])
-        if d:
-            for k, (f, name) in enumerate(CHARTS):
-                self.sparkline(y + 1 + k, name, d["series"].get(f) or [], f, d["ncpu"], W - 14)
-            top = ", ".join("%s %.0f%%" % (u[0], u[1]) for u in d.get("units") or [])
-            c.put(y + 5, 4, ("busiest: " + top)[:W - 6], a["dim"])
+            c.put(y + (0 if d else 1), x + 3 if d else 4, "error: " + error, a["r"])
+        if not d:
+            return
+        for k, (f, label) in enumerate(CHARTS):
+            self.strip(y + 1 + k * strip, strip, label, d["series"].get(f) or [], f, d["ncpu"], W - LEFT - 1)
+        top = ", ".join("%s %.0f%%" % (u[0], u[1]) for u in d.get("units") or [])
+        c.put(y + 1 + len(CHARTS) * strip, 4, ("busiest: " + top)[:W - 6], a["dim"])
 
     @staticmethod
     def color(field, v, ncpu):
@@ -145,17 +153,24 @@ class FleetUI:
             return level(v / ncpu, 0.7, 1.0)
         return level(v, 75, 90) if field == "mem" else level(v, 60, 85)
 
-    def sparkline(self, y, name, cells, field, ncpu, width):
-        c = self.c
-        c.put(y, 4, "%-5s" % name, c.a["dim"])
-        scale = max([ncpu] + [p[1] for p in cells if p]) * 1.05 if field == "l1" else 100.0
-        for i in range(min(width, len(cells))):
-            cell = cells[i * len(cells) // width] if len(cells) > width else cells[i]
+    def strip(self, y, rows, label, cells, field, ncpu, width):
+        """A small chart: average bars with peak whiskers, like the box view's panels."""
+        c, a, g = self.c, self.c.a, self.c.g
+        peak = max([p[1] for p in cells if p] or [0])
+        scale = max(ncpu, peak) * 1.08 if field == "l1" else 100.0
+        limit = ncpu if field == "l1" else {"mem": 90}.get(field, 85)
+        c.put(y, 0, "%6s" % label, a["dim"])
+        for r in range(rows):
+            c.put(y + r, LEFT - 1, g["axis"], a["grey"])
+        if field == "l1" and rows > 1:
+            line = min(rows - 1, int(ncpu / scale * rows * 8) // 8)
+            c.put(y + rows - 1 - line, LEFT, g["limit"] * width, a["r"] | a["dim"])
+        for i in range(width):
+            cell = cells[i * len(cells) // width] if cells else None
             if cell is None:
-                c.put(y, 10 + i, c.g["gap"], c.a["grey"])
+                c.put(y + rows - 1, LEFT + i, g["gap"], a["grey"])
             else:
-                e = max(1 if cell[1] > 0 else 0, min(8, int(round(cell[1] / scale * 8))))
-                c.put(y, 10 + i, c.g["bar"][e], c.a[self.color(field, cell[1], ncpu)])
+                c.bar(y, LEFT + i, rows, cell[0], cell[1], scale, self.color(field, cell[0], ncpu), cell[1] >= limit)
 
     # ------------------------------------------------------------ input
     def key(self, k):

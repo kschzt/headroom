@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from headroom import history, sampler, store, tui
+from headroom import fleet, history, sampler, store, tui
 from headroom.util import process_name, unit_id, unit_label
 from fakesys import Clock, FakeBox
 
@@ -242,6 +242,26 @@ class Rendering(unittest.TestCase):
         ui.move_cursor(-30, time.time())
         ui.draw()
         self.assertIn("AT CURSOR", scr.text())
+
+
+class Fleet(unittest.TestCase):
+    def test_layout_uses_the_height_and_scrolls(self):
+        series = [[20.0 + i % 50, 40.0 + i % 60] for i in range(100)]
+        digest = {"host": "box", "ncpu": 8, "mem": 2**34, "uptime": 3600, "units": [["app.service", 50.0]],
+                  "stats": {f: {"peak": 95.0} for f in ("cpu", "l1", "mem", "disk")},
+                  "series": {f: series for f in ("cpu", "l1", "mem", "disk")}}
+        for height, hosts, want_strip in ((60, 3, 4), (24, 6, 1)):
+            scr = FakeScreen(height, 150)
+            ui = fleet.FleetUI(scr, [("h%d" % i, "h%d" % i) for i in range(hosts)],
+                               SimpleNamespace(ascii=False, window="1d", color=False))
+            for h in ui.hosts:
+                h.data = digest
+            ui.sel = hosts - 1                                         # last host must be on screen
+            ui.draw()
+            strip, _, first, shown = ui.layout(height)
+            self.assertEqual(strip, want_strip)
+            self.assertIn(" h%d " % (hosts - 1), scr.text())
+            self.assertIn("busiest: app.service 50%", scr.text())
 
 
 if __name__ == "__main__":
