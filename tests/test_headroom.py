@@ -1,0 +1,248 @@
+import os
+import tempfile
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from headroom import history, sampler, store, tui
+from headroom.util import process_name, unit_id, unit_label
+from fakesys import Clock, FakeBox
+
+
+class Naming(unittest.TestCase):
+    def test_process_names(self):
+        cases = [
+            (("git", "/usr/lib/git-core/git\0pack-objects\0--stdout\0", False), "git pack-objects"),
+            (("python3", "python3\0-u\0/opt/app/worker.py\0", False), "python3 worker.py"),
+            (("bash", "bash\0-c\0make -j8\0", False), "bash -c"),
+            (("postgres", "postgres: 16/main: checkpointer\0", False), "postgres: N/main"),
+            (("3", "/proc/self/fd/3\0supervise\0--x\0", False), "supervise"),
+            (("sleep", "sleep\x0010\0", False), "sleep"),
+            (("kworker/12:1H-kblockd", "", True), "[kworker]"),
+        ]
+        for args, want in cases:
+            self.assertEqual(process_name(*args), want, args)
+
+    def test_units(self):
+        rel = ("user.slice/user-0.slice/user@0.service/user.slice/"
+               "libpod-0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab.scope/container")
+        self.assertEqual(unit_id(rel), "user@0/user.slice/libpod-0123456789ab")
+        self.assertEqual(unit_label(unit_id(rel), "worker"), "root: ctr 01234567 worker")
+        self.assertEqual(unit_id("system.slice/ssh.service"), "ssh.service")
+        self.assertEqual(unit_id("system.slice/systemd\\x2dudevd.service/udev"), "systemd-udevd.service/udev")
+        self.assertEqual(unit_label("user-0/session-7.scope"), "root: ssh session-7")
+        self.assertEqual(unit_id(""), "(kernel)")
+        self.assertEqual(unit_label(unit_id("user.slice/user-0.slice") + "/(ended)"), "root: user slice (ended)")
+        self.assertEqual(unit_label("user@0/init.scope"), "root: user manager")
+
+
+class SamplerAccounting(unittest.TestCase):
+    def setUp(self):
+        self.box = FakeBox(ncpu=4)
+        self.box.install()
+        self.clock = Clock()
+        patcher = mock.patch.object(sampler, "time", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.box.cleanup)
+
+    def step(self, s, secs=5.0):
+        self.clock.tick(secs)
+        self.box.write()
+        return s.step()
+
+    def test_cpu_is_exact_and_units_add_up(self):
+        b = self.box
+        b.spawn(100, "/usr/bin/app serve", cgroup="system.slice/app.service")
+        b.cgroups.update({"system.slice": 0, "system.slice/app.service": 0, "system.slice/db.service": 0})
+        s = sampler.Sampler()
+        self.step(s)
+        # 5 s at 2 busy cores; app.service 6 s, db.service 3 s, plus a cgroup that
+        # came and went (1 s, visible only through its parent), kernel the rest
+        b.advance(5, busy_cores=2)
+        b.charge("system.slice/app.service", 6_000_000)
+        b.charge("system.slice/db.service", 3_000_000)
+        b.charge("system.slice", 1_000_000)
+        b.run(100, 600)
+        row, _, _ = self.step(s)
+        fields = dict(zip(store.RAW_FIELDS, row))
+        self.assertAlmostEqual(fields["cpu"], 50.0, places=1)          # 2 of 4 cores, from schedstat
+        self.assertAlmostEqual(fields["runq"], 0.5, places=2)
+        minute = s.minute
+        units = {u: v[0] for u, v in minute.units.items()}
+        self.assertAlmostEqual(units["app.service"], 6.0)
+        self.assertAlmostEqual(units["db.service"], 3.0)
+        self.assertAlmostEqual(units["system.slice/(ended)"], 1.0)
+        self.assertAlmostEqual(sum(units.values()), 10.0, places=3)    # == 2 cores x 5 s
+        record = s.record(s.minute.take())                             # what gets stored still adds up
+        self.assertAlmostEqual(sum(r[2] for r in record["u"]), 10.0, places=1)
+
+    def test_short_lived_children_are_not_lost_or_double_counted(self):
+        b = self.box
+        b.spawn(10, "/usr/bin/agent run")
+        b.spawn(11, "/usr/bin/reaper -- job", ppid=10)
+        b.spawn(12, "/usr/bin/job --run", ppid=11)
+        s = sampler.Sampler()
+        self.step(s)
+        b.run(12, 300)
+        b.advance(5, 1)
+        self.step(s)                                   # 3 s seen directly on the job
+        b.run(12, 100)                                 # 1 s more, then the job and the reaper both exit
+        b.reap(12)
+        b.reap(11)
+        b.spawn(13, "/usr/bin/cc", ppid=10, start=int(b.uptime * 100))
+        b.run(13, 50)
+        b.reap(13)                                     # 0.5 s by a process never sampled
+        b.advance(5, 1)
+        self.step(s)
+        total = sum(v[0] for v in s.minute.procs.values())
+        self.assertAlmostEqual(total, 4.5, places=2)   # 3 + 1 + 0.5, nothing counted twice
+
+    def test_events_for_units_coming_and_going(self):
+        b = self.box
+        b.cgroups.update({"system.slice": 0, "system.slice/app.service": 0})
+        s = sampler.Sampler()
+        self.step(s)
+        b.cgroups["system.slice/web.service"] = 0
+        del b.cgroups["system.slice/app.service"]
+        _, _, events = self.step(s)
+        self.assertEqual(sorted((e["k"], e["u"]) for e in events),
+                         [("start", "web.service"), ("stop", "app.service")])
+
+
+class StorageAndHistory(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="headroom-data-")
+
+    def write_day(self, start, n=720, step=5.0):
+        st = store.Store(self.dir)
+        for i in range(n):
+            t = start + i * step
+            row = [t, step] + [float(i % 100)] * (len(store.RAW_FIELDS) - 2)
+            st.write_sys(row)
+        st.write_json("proc", {"t": start, "s": 60, "u": [["app.service", "app", 30, 90, 1e9, 2e9, 0, 0, 1, 0, 0, 0, 0]],
+                               "p": [["root", "app", "app.service", 30, 90, 4000, 0, 0, 2, 5]]})
+        st.write_json("events", {"t": start + 10, "k": "oom", "m": "OOM kill x1"})
+        for fh in st.open_files.values():
+            fh[1].close()
+        return st
+
+    def test_round_trip_and_rollups(self):
+        day0 = time.time() - 3 * 86400
+        day0 -= day0 % 86400
+        st = self.write_day(day0)
+        st.maintain(now=day0 + 2 * 86400)
+        names = sorted(os.listdir(self.dir))
+        self.assertTrue(any(n.startswith("sys1m-") for n in names))
+        self.assertTrue(any(n.startswith("proc1h-") for n in names))
+        h = history.History(self.dir)
+        h.load_all()
+        self.assertEqual(len(h.cols["ts"]), 60)                        # a finished day: rollups by default
+        self.assertTrue(h.want_detail((day0, day0 + 3600)))
+        h.load_all()
+        self.assertEqual(len(h.cols["ts"]), 720)                       # zoomed in: full resolution
+        st_ = h.stats("cpu", day0, day0 + 3600, threshold=90)
+        self.assertEqual(st_["peak"], 99.0)
+        self.assertAlmostEqual(st_["over"], 10 * 7 * 5.0)              # 90..99 seen 7x, 5 s each
+        cells = h.series("cpu", day0, day0 + 3600, 60)
+        self.assertEqual(max(c[1] for c in cells if c), 99.0)
+        acc, covered = h.top_units(day0, day0 + 3600)
+        self.assertEqual(covered, 60)
+        self.assertEqual(h.events_between(day0, day0 + 60)[0][1], "oom")
+
+        os.remove(os.path.join(self.dir, "sys-%s.tsv" % time.strftime("%Y%m%d", time.gmtime(day0))))
+        h2 = history.History(self.dir)
+        h2.want_detail((day0, day0 + 3600))
+        h2.load_all()
+        self.assertEqual(len(h2.cols["ts"]), 60)                       # raw gone: 1-minute rollup it is
+        self.assertEqual(h2.stats("cpu", day0, day0 + 3600)["peak"], 99.0)   # peaks survive rollups
+
+    def test_split_minute_from_a_restart_is_merged(self):
+        st = store.Store(self.dir)
+        t = 1_800_000_000 - 1_800_000_000 % 60
+        for secs, cpu in ((20, 10), (40, 30)):
+            st.write_json("proc", {"t": t, "s": secs, "u": [["a.service", "a", cpu, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0]],
+                                   "p": [["root", "a", "a.service", cpu, 50, 1, 0, 0, 1, 0]]})
+        st.open_files["proc"][1].close()
+        h = history.History(self.dir)
+        h.load_all()
+        acc, covered = h.top_units(t, t + 60)
+        self.assertEqual(covered, 60)
+        self.assertEqual(list(acc.values())[0][0], 40)
+
+    def test_rollup_keeps_max_and_weights_means(self):
+        cols = store.complete_cols({"ts": store.array("d", [0, 30, 60]), "cpu": store.array("d", [10, 30, 50]),
+                                    "dt": store.array("d", [5, 5, 5])}, 3)
+        out = store.rollup_cols(cols, 60)
+        self.assertEqual(list(out["cpu"]), [20.0, 50.0])
+        self.assertEqual(list(out["cpu_max"]), [30.0, 50.0])
+
+
+class FakeScreen:
+    def __init__(self, h=40, w=140):
+        self.h, self.w = h, w
+        self.erase()
+
+    def getmaxyx(self):
+        return self.h, self.w
+
+    def erase(self):
+        self.grid = [[" "] * self.w for _ in range(self.h)]
+
+    def addstr(self, y, x, s, attr=0):
+        for i, ch in enumerate(s):
+            if x + i < self.w:
+                self.grid[y][x + i] = ch
+
+    def refresh(self):
+        pass
+
+    def text(self):
+        return "\n".join("".join(r) for r in self.grid)
+
+
+class Rendering(unittest.TestCase):
+    def test_draws_every_window_and_view(self):
+        box = FakeBox()
+        box.install()
+        self.addCleanup(box.cleanup)
+        d = tempfile.mkdtemp(prefix="headroom-ui-")
+        now = time.time()
+        st = store.Store(d)
+        for i in range(400):
+            t = now - 7200 + i * 18
+            st.write_sys([t, 18.0] + [float((i * 7) % 100)] * (len(store.RAW_FIELDS) - 2))
+            if i % 4 == 0:
+                st.write_json("proc", {"t": t - t % 60, "s": 60,
+                                       "u": [["app.service", "app", 30, 90, 1e9, 2e9, 0, 0, 1, 0, 0, 0, 1],
+                                             ["user@1/user.slice/libpod-%012x" % (i % 3), "bob: ctr %08x job" % (i % 3),
+                                              5, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]],
+                                       "p": [["root", "app", "app.service", 30, 90, 4000, 0, 0, 2, 5]]})
+        st.write_json("events", {"t": now - 600, "k": "oom", "m": "OOM kill x1 in app"})
+        for fh in st.open_files.values():
+            fh[1].close()
+        h = history.History(d)
+        h.load_all()
+        scr = FakeScreen()
+        ui = tui.BoxUI(scr, h, None, SimpleNamespace(ascii=False, window="3h", color=False))
+        ui.draw()
+        self.assertIn("CPU", scr.text())
+        self.assertIn("app", scr.text())
+        self.assertIn("bob: ctr x3 job", scr.text())                   # 3 containers, one row
+        for key in "123456789gtnep" + "+-":
+            ui.key(ord(key))
+            ui.draw()
+        ui.key(ord("t"))
+        ui.key(ord("2"))
+        ui.draw()
+        ui.move_selection(1)
+        ui.draw()
+        self.assertIn("ROW", scr.text())
+        ui.move_cursor(-30, time.time())
+        ui.draw()
+        self.assertIn("AT CURSOR", scr.text())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,20 @@
+name: test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.8", "3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install pyflakes
+      - run: make lint test
+      - run: make && ./dist/headroom --version && ./dist/headroom --unit > /dev/null
+      - name: record for a few seconds on the runner, then summarise
+        run: |
+          timeout 22 ./dist/headroom --record --dir /tmp/hr --interval 2 || true
+          ./dist/headroom --summary --dir /tmp/hr --window 1h --cols 10 | python3 -m json.tool | head -20

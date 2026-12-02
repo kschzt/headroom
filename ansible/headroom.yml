@@ -1,0 +1,5 @@
+# ansible-playbook -i inventory ansible/headroom.yml   (after `make`)
+- hosts: all
+  become: true
+  roles:
+    - headroom

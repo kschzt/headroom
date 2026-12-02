@@ -1,0 +1,2 @@
+# Where the built single-file executable is on the controller (run `make` first).
+headroom_src: "{{ role_path }}/../../../dist/headroom"

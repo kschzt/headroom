@@ -1,0 +1,33 @@
+- name: headroom system user (group adm, so admins can read the data)
+  ansible.builtin.user:
+    name: headroom
+    group: adm
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+
+- name: headroom executable
+  ansible.builtin.copy:
+    src: "{{ headroom_src }}"
+    dest: /usr/local/bin/headroom
+    owner: root
+    group: root
+    mode: "0755"
+  notify: restart headroom
+
+- name: headroom systemd unit
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.pipe', 'python3 ' ~ headroom_src ~ ' --unit') }}\n"
+    dest: /etc/systemd/system/headroom.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: restart headroom
+
+- name: headroom service running
+  ansible.builtin.systemd_service:
+    name: headroom
+    enabled: true
+    state: started
+    daemon_reload: true
