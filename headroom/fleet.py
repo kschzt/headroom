@@ -2,10 +2,17 @@
 
 Each host runs `headroom --summary` (a small JSON digest), so all this needs
 locally is ssh and Python; it works from a laptop.
+
+Hosts are ssh targets, or names from a fleet file
+(~/.config/headroom/fleet), one "name  ssh-target" per line:
+
+    web-01   deploy@web-01.example.com
+    db-01    db-01                      # an ssh config alias works too
 """
 
 import curses
 import json
+import os
 import subprocess
 import threading
 import time
@@ -17,15 +24,36 @@ ROWS_PER_HOST = 6
 CHARTS = (("cpu", "CPU"), ("l1", "LOAD"), ("mem", "MEM"), ("disk", "DISK"))
 
 
+def fleet_file():
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "headroom", "fleet")
+
+
+def resolve(names):
+    """[(name, ssh target)] for the given names, or for the whole fleet file if none."""
+    known = []
+    try:
+        with open(fleet_file()) as f:
+            for line in f:
+                words = line.split("#", 1)[0].split()
+                if words:
+                    known.append((words[0], words[-1]))
+    except OSError:
+        pass
+    if not names:
+        return known
+    return [(n, dict(known).get(n, n)) for n in names]
+
+
 class Host:
-    def __init__(self, target):
-        self.target, self.data, self.error, self.busy, self.at = target, None, None, False, 0.0
+    def __init__(self, name, target):
+        self.name, self.target = name, target
+        self.data, self.error, self.busy, self.at = None, None, False, 0.0
 
 
 class FleetUI:
     def __init__(self, scr, targets, args):
         self.c = Canvas(scr, args.ascii)
-        self.hosts = [Host(t) for t in targets]
+        self.hosts = [Host(name, target) for name, target in targets]
         self.win = next((i for i, w in enumerate(WINDOWS) if w[0] == args.window), 4)
         self.sel, self.lock, self.tabs, self.row_at = 0, threading.Lock(), [], {}
 
@@ -73,24 +101,26 @@ class FleetUI:
         c.put(0, W - 10, time.strftime("%H:%M:%S "), a["header"])
         self.row_at = {}
         with self.lock:
-            hosts = [(h.target, h.data, h.error, h.busy) for h in self.hosts]
-        for i, (target, d, error, busy) in enumerate(hosts):
+            hosts = [(h.name, h.data, h.error, h.busy) for h in self.hosts]
+        for i, (name, d, error, busy) in enumerate(hosts):
             y = 1 + i * ROWS_PER_HOST
             if y + ROWS_PER_HOST > H - 1:
                 break
             for r in range(ROWS_PER_HOST):
                 self.row_at[y + r] = i
-            self.host_block(y, W, target, d, error, busy, selected=(i == self.sel))
+            self.host_block(y, W, name, d, error, busy, selected=(i == self.sel))
         c.put(H - 1, 0, " up/down select   enter open   1-9 wheel window   r refresh   q quit", a["dim"])
         c.scr.refresh()
 
-    def host_block(self, y, W, target, d, error, busy, selected):
+    def host_block(self, y, W, name, d, error, busy, selected):
         c, a = self.c, self.c.a
         sel = a["selected"] if selected else 0
         c.fill(y, sel)
-        x = c.put(y, 1, (c.g["cursor"] if selected else " ") + " " + (d["host"] if d else target), sel | a["bold"])
+        x = c.put(y, 1, (c.g["cursor"] if selected else " ") + " " + name, sel | a["bold"])
         if d:
-            x = c.put(y, x, "  %d cpu  %s  up %s" % (d["ncpu"], fbytes(d["mem"]), fdur(d.get("uptime", 0))), sel | a["dim"])
+            real = "  (%s)" % d["host"] if d["host"] != name else ""
+            x = c.put(y, x, "%s  %d cpu  %s  up %s" % (real, d["ncpu"], fbytes(d["mem"]), fdur(d.get("uptime", 0))),
+                      sel | a["dim"])
             for f, name in CHARTS:
                 st = d["stats"].get(f)
                 if st:

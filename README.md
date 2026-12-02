@@ -27,7 +27,7 @@ process was responsible.
 
 ## Install
 
-On each Linux box (Python 3.8+, systemd):
+On each Linux box (Python 3.8+; CI tests 3.10 to 3.13; systemd):
 
 ```sh
 curl -LO https://github.com/kschzt/headroom/releases/latest/download/headroom   # or: make
@@ -71,7 +71,16 @@ To see the whole fleet from your laptop (each host needs headroom
 installed and a login that can read `/var/lib/headroom`):
 
 ```sh
-headroom web-01 web-02 db-01
+headroom web-01 web-02 db-01          # any ssh targets or ssh config aliases
+```
+
+Or list them once in `~/.config/headroom/fleet`, one `name  ssh-target`
+per line. Then plain `headroom` on your laptop (or `headroom --fleet`
+anywhere) opens the whole fleet:
+
+```
+web-01   deploy@web-01.example.com
+db-01    deploy@10.0.0.7
 ```
 
 To try it without a server, generate a week of made-up data and view it.

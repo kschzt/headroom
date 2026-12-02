@@ -111,7 +111,8 @@ def main(argv=None):
         "How close has this box been to its limits, and who did it? "
         "Recorded history of CPU, load, memory, disk and network with exact per-service, "
         "per-container and per-process attribution."))
-    ap.add_argument("hosts", nargs="*", help="fleet view: ssh targets that run headroom")
+    ap.add_argument("hosts", nargs="*", help="fleet view: ssh targets, or names from ~/.config/headroom/fleet")
+    ap.add_argument("--fleet", action="store_true", help="fleet view of every host in the fleet file")
     ap.add_argument("--window", default="1h", help="initial window: 1h 3h 6h 12h 1d 2d 3d 7d 30d 90d 1y")
     ap.add_argument("--dir", help="data directory (default %s, or ~/.local/share/headroom)" % DATA_DIR)
     ap.add_argument("--ascii", action="store_true", help="no Unicode block characters")
@@ -140,13 +141,19 @@ def main(argv=None):
     locale.setlocale(locale.LC_ALL, "")
     args.ascii = args.ascii or "utf" not in (locale.getpreferredencoding(False) or "").lower()
     os.environ.setdefault("ESCDELAY", "25")
-    if args.hosts:
+    linux = os.path.exists("/proc/stat")
+    if args.hosts or args.fleet or not (linux or args.dir):
         from . import fleet
+        args.hosts = fleet.resolve(args.hosts)
+        if not args.hosts:
+            sys.exit("headroom: no hosts. Name some (headroom HOST...) or list them in %s,\n"
+                     "one \"name  ssh-target\" per line. To view a copied data dir: headroom --dir DATA"
+                     % fleet.fleet_file())
         return curses.wrapper(fleet.run, args)
 
-    if not os.path.exists("/proc/stat"):          # not Linux: can still view a copied data dir
-        if not args.dir or args.record:
-            sys.exit("headroom: records Linux boxes. Elsewhere: headroom HOST... (fleet) or headroom --dir DATA")
+    if not linux:                                 # not Linux: can still view a copied data dir
+        if args.record:
+            sys.exit("headroom: records Linux boxes only")
         args.no_record = True
     directory = args.dir or default_dir()
     if os.path.exists(directory) and not os.path.isdir(directory):
