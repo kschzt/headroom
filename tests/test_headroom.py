@@ -247,12 +247,13 @@ class Rendering(unittest.TestCase):
         cells = {}
         c = tui.Canvas(SimpleNamespace(), False, color=False)
         c.a.a.update({k: k for k in ("l1", "l5", "l15")})
-        c.a.a.update({"%s_on_%s" % (f, b): (f, b) for f in ("l1", "l5", "l15") for b in ("l1", "l5", "l15")})
+        c.a.a.update({"%s_on_%s" % (f, b): (f, b) for f in ("l1", "l5", "l15") for b in ("l1", "l5", "l15", "over")})
+        c.a.a["over"] = "over"
         c.put = lambda y, x, text, attr=0: cells.__setitem__(y, (text, attr))
 
-        def draw(l1, l5, l15):                                         # 4 rows; 1.0 = one eighth of a cell
+        def draw(l1, l5, l15, limit=None):                                         # 4 rows; 1.0 = one eighth of a cell
             cells.clear()
-            c.layers(0, 0, 4, {"l1": l1, "l5": l5, "l15": l15}, 32.0)
+            c.layers(0, 0, 4, {"l1": l1, "l5": l5, "l15": l15}, 32.0, limit)
             return [cells.get(y) for y in (3, 2, 1, 0)]                # bottom row first
 
         self.assertEqual(draw(20, 12, 4), [("▄", ("l15", "l5")), ("▄", ("l5", "l1")), ("▄", "l1"), None])
@@ -261,6 +262,11 @@ class Rendering(unittest.TestCase):
         self.assertEqual(draw(8, 3, 2)[0], ("▂", ("l15", "l1")))                   # the thinnest is left out
         self.assertEqual(draw(0, 0, 0)[1:], [None, None, None])
         self.assertEqual(draw(99, 99, 99)[3][0], "█")                              # clipped to the panel
+        # red above the limit, the load colors below it
+        self.assertEqual(draw(30, 12, 4, 20), [("▄", ("l15", "l5")), ("▄", ("l5", "l1")), ("▄", ("l1", "over")), ("▆", "over")])
+        self.assertEqual(draw(30, 23, 22, 23)[2], ("▇", ("l15", "over")))          # the red is never left out
+        self.assertEqual(draw(20, 12, 4, 20)[2], ("▅", "over"))                    # exactly at the limit counts
+        self.assertEqual(draw(19, 12, 4, 20)[2], ("▃", "l1"))
 
 
 class Fleet(unittest.TestCase):

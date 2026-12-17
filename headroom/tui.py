@@ -40,6 +40,7 @@ HELP = """headroom {v}
 
 Bars are averages; the grey whisker is the peak; a red cap means it hit the limit.
 LOAD overlays the 1, 5 and 15 minute averages, all from zero: 1m on top = rising.
+Above the core count it turns red; a red mark on that line is a shorter spike.
 CPU% is exact scheduler time (/proc/schedstat), not tick samples.
 WAIT / MSTALL / IOSTALL: share of time the unit had tasks stalled (PSI).
 PINNED: time one thread sat at >= 90% of a core (single-thread bound)."""
@@ -69,10 +70,11 @@ class Theme:
                        8 if curses.COLORS >= 16 else curses.COLOR_WHITE)))
         pairs = [(k, fg[k], bg) for k in self.NAMES]
         pairs += [("on_" + k, fg[k], fg["grey"]) for k in ("g", "y", "r", "c", "m")]   # bar top with whisker
-        fg.update(zip(self.LAYERS, (32, 166, 36) if rich else
-                      (curses.COLOR_BLUE, curses.COLOR_YELLOW, curses.COLOR_CYAN)))
-        pairs += [(k, fg[k], bg) for k in self.LAYERS]
-        pairs += [(k + "_on_" + b, fg[k], fg[b]) for k in self.LAYERS for b in self.LAYERS if b != k]
+        layers = self.LAYERS + ("over",)                    # "over": a red that stands apart from l5's orange
+        fg.update(zip(layers, (32, 166, 36, 161) if rich else
+                      (curses.COLOR_BLUE, curses.COLOR_YELLOW, curses.COLOR_CYAN, curses.COLOR_RED)))
+        pairs += [(k, fg[k], bg) for k in layers]
+        pairs += [(k + "_on_" + b, fg[k], fg[b]) for k in self.LAYERS for b in layers if b != k]
         pairs += [("header", curses.COLOR_WHITE, 24 if rich else curses.COLOR_BLUE),
                   ("selected", curses.COLOR_WHITE, 237 if rich else curses.COLOR_BLUE)]
         for n, (k, f, b) in enumerate(pairs, 1):
@@ -135,16 +137,20 @@ class Canvas:
             elif cursor:
                 self.put(yy, x, g["axis"], a["y"] | a["bold"])
 
-    def layers(self, y, x, rows, values, scale, limit_row=None, cursor=False):
+    def layers(self, y, x, rows, values, scale, limit=None, cursor=False):
         """One chart column of overlaid bars, all from zero, the shortest in front. values: {color: value}.
+        Whatever rises above the limit is red.
 
         A cell holds two colors. Where a bar ends in a cell, that's the tallest bar and the
-        background; inside the bars it's two of them, leaving out the thinnest if all three meet.
+        background; inside the bars it's two of them, leaving out the thinnest if more meet (never the red).
         """
         g, a = self.g, self.a
         total = rows * 8
         bars = sorted(((max(1, int(round(min(max(v, 0), scale) / scale * total))), k) for k, v in values.items()),
                       key=lambda b: b[0])
+        if limit and max(values.values()) >= limit:
+            cut = int(limit / scale * total)
+            bars = [(min(height, cut), k) for height, k in bars] + [(max(bars[-1][0], cut + 1), "over")]
         for r in range(rows):
             lo, yy = r * 8, y + rows - 1 - r
             top, color = bars[-1]
@@ -157,16 +163,16 @@ class Canvas:
                 continue
             segs, at = [], lo                               # [eighths, color] from the bottom of the cell up
             for height, k in bars:
-                if height > at:
-                    segs.append([min(height, lo + 8) - at, k])
-                    at = min(height, lo + 8)
-            if len(segs) == 3:
-                thin = segs.index(min(segs, key=lambda s: s[0]))
-                segs[2 if thin == 1 else 1][0] += segs[thin][0]
-                del segs[thin]
-            if r == limit_row:                              # keep the limit line visible across the bars
-                self.put(yy, x, g["limit"], a[segs[-1][1]] | curses.A_REVERSE)
-            elif len(segs) == 2:
+                end = min(height, lo + 8)
+                if end > at:
+                    segs.append([end - at, k])
+                    at = end
+            while len(segs) > 2:
+                i = min((i for i in range(len(segs)) if segs[i][1] != "over"), key=lambda i: segs[i][0])
+                heir = i + 1 if i + 1 < len(segs) and segs[i + 1][1] != "over" else i - 1
+                segs[heir][0] += segs[i][0]
+                del segs[i]
+            if len(segs) == 2:
                 self.put(yy, x, g["bar"][segs[0][0]], a[segs[0][1] + "_on_" + segs[1][1]])
             else:
                 self.put(yy, x, g["bar"][8], a[segs[0][1]])
@@ -546,7 +552,9 @@ class BoxUI:
             if loads:
                 values = {f: series[i][0] for f, _, series in loads if series[i] and series[i][0] == series[i][0]}
                 if values:
-                    c.layers(top, LEFT + i, rows, values, scale, limit_row, cursor=(i == col))
+                    c.layers(top, LEFT + i, rows, values, scale, self.ncpu, cursor=(i == col))
+                    if cell[1] >= self.ncpu > max(values.values()):        # a spike the average hides
+                        c.put(top + rows - 1 - limit_row, LEFT + i, g["key"][0], a["over"])
                 continue
             hot = p.threshold() is not None and cell[1] >= p.threshold()
             c.bar(top, LEFT + i, rows, cell[0], cell[1], scale, p.color(cell[0]), hot, cursor=(i == col))
