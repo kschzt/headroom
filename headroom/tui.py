@@ -13,10 +13,11 @@ WINDOWS = [("1h", 3600), ("3h", 3 * 3600), ("6h", 6 * 3600), ("12h", 12 * 3600),
            ("90d", 90 * 86400), ("1y", 365 * 86400)]
 LEFT = 7                       # width of the y-axis labels
 SPIKE = 0.85                   # "near the limit"
+LOADS = (("l1", "1m"), ("l5", "5m"), ("l15", "15m"))       # drawn over each other in the LOAD panel
 
 GLYPHS = {
     "utf": {"bar": " ▁▂▃▄▅▆▇█", "gap": "·", "limit": "╌", "grid": "┊", "axis": "│", "tick": "╵",
-            "cursor": "▲", "dot": "●", "sep": " · ",
+            "key": "━━", "cursor": "▲", "dot": "●", "sep": " · ",
             "events": {"oom": "✖", "boot": "⏻", "rec": "◆", "start": "▴", "stop": "▾"}},
     "ascii": {"bar": " __.--==#", "gap": ".", "limit": "-", "grid": ":", "axis": "|", "tick": "'",
               "cursor": "^", "dot": "*", "sep": " | ",
@@ -38,6 +39,7 @@ HELP = """headroom {v}
   t                    hide the table      esc  clear      q  quit
 
 Bars are averages; the grey whisker is the peak; a red cap means it hit the limit.
+LOAD overlays the 1, 5 and 15 minute averages, all from zero: 1m on top = rising.
 CPU% is exact scheduler time (/proc/schedstat), not tick samples.
 WAIT / MSTALL / IOSTALL: share of time the unit had tasks stalled (PSI).
 PINNED: time one thread sat at >= 90% of a core (single-thread bound)."""
@@ -45,8 +47,10 @@ PINNED: time one thread sat at >= 90% of a core (single-thread bound)."""
 
 class Theme:
     NAMES = ("g", "y", "r", "c", "m", "grey", "dim")
+    LAYERS = tuple(f for f, _ in LOADS)
 
     def __init__(self, color=True):
+        self.color = False
         self.a = {k: 0 for k in self.NAMES + ("bold", "header", "tab", "selected")}
         self.a.update(bold=curses.A_BOLD, header=curses.A_REVERSE, tab=curses.A_REVERSE | curses.A_BOLD,
                       selected=curses.A_REVERSE, dim=curses.A_DIM)
@@ -65,6 +69,10 @@ class Theme:
                        8 if curses.COLORS >= 16 else curses.COLOR_WHITE)))
         pairs = [(k, fg[k], bg) for k in self.NAMES]
         pairs += [("on_" + k, fg[k], fg["grey"]) for k in ("g", "y", "r", "c", "m")]   # bar top with whisker
+        fg.update(zip(self.LAYERS, (32, 166, 36) if rich else
+                      (curses.COLOR_BLUE, curses.COLOR_YELLOW, curses.COLOR_CYAN)))
+        pairs += [(k, fg[k], bg) for k in self.LAYERS]
+        pairs += [(k + "_on_" + b, fg[k], fg[b]) for k in self.LAYERS for b in self.LAYERS if b != k]
         pairs += [("header", curses.COLOR_WHITE, 24 if rich else curses.COLOR_BLUE),
                   ("selected", curses.COLOR_WHITE, 237 if rich else curses.COLOR_BLUE)]
         for n, (k, f, b) in enumerate(pairs, 1):
@@ -73,6 +81,7 @@ class Theme:
                 self.a[k] = curses.color_pair(n) | (curses.A_BOLD if k == "header" else 0)
             except curses.error:
                 pass
+        self.color = True
         if not rich:
             self.a["dim"] |= curses.A_DIM
 
@@ -125,6 +134,42 @@ class Canvas:
                 self.put(yy, x, g["bar"][min(8, ep - lo)], a["r"] if cap_hot and ep <= lo + 8 else a["grey"])
             elif cursor:
                 self.put(yy, x, g["axis"], a["y"] | a["bold"])
+
+    def layers(self, y, x, rows, values, scale, limit_row=None, cursor=False):
+        """One chart column of overlaid bars, all from zero, the shortest in front. values: {color: value}.
+
+        A cell holds two colors. Where a bar ends in a cell, that's the tallest bar and the
+        background; inside the bars it's two of them, leaving out the thinnest if all three meet.
+        """
+        g, a = self.g, self.a
+        total = rows * 8
+        bars = sorted(((max(1, int(round(min(max(v, 0), scale) / scale * total))), k) for k, v in values.items()),
+                      key=lambda b: b[0])
+        for r in range(rows):
+            lo, yy = r * 8, y + rows - 1 - r
+            top, color = bars[-1]
+            if top <= lo:
+                if cursor:
+                    self.put(yy, x, g["axis"], a["y"] | a["bold"])
+                continue
+            if top < lo + 8:
+                self.put(yy, x, g["bar"][top - lo], a[color])
+                continue
+            segs, at = [], lo                               # [eighths, color] from the bottom of the cell up
+            for height, k in bars:
+                if height > at:
+                    segs.append([min(height, lo + 8) - at, k])
+                    at = min(height, lo + 8)
+            if len(segs) == 3:
+                thin = segs.index(min(segs, key=lambda s: s[0]))
+                segs[2 if thin == 1 else 1][0] += segs[thin][0]
+                del segs[thin]
+            if r == limit_row:                              # keep the limit line visible across the bars
+                self.put(yy, x, g["limit"], a[segs[-1][1]] | curses.A_REVERSE)
+            elif len(segs) == 2:
+                self.put(yy, x, g["bar"][segs[0][0]], a[segs[0][1] + "_on_" + segs[1][1]])
+            else:
+                self.put(yy, x, g["bar"][8], a[segs[0][1]])
 
 
 # ------------------------------------------------------------------ panels
@@ -420,6 +465,9 @@ class BoxUI:
         else:
             st = h.stats(p.field, t0, t1, p.threshold())
             cells = h.series(p.field, t0, t1, cw)
+        loads = None                   # telling three graphs apart takes color and block characters
+        if p.kind == "load" and a.color and "key" in g:
+            loads = [(f, name, h.series(f, t0, t1, cw)) for f, name in LOADS]
 
         # title
         x = c.put(y, 0, " %-5s" % p.name, a["m"] | a["bold"] if p.kind == "row" else a["bold"])
@@ -427,6 +475,20 @@ class BoxUI:
             x = c.put(y, x, self.label(self.selected)[:60] + "  ", a["m"] | a["bold"])
         if not st:
             c.put(y, x, " no data here" if p.kind != "row" else " not among the stored top rows here", a["dim"])
+        elif loads:
+            if col is not None:
+                x = c.put(y, x, " at cursor", a["y"] | a["bold"])
+            elif self.end is not None:
+                x = c.put(y, x, " avg", a["dim"])
+            x += 1
+            for f, name, series in loads:
+                fst = h.stats(f, t0, t1)
+                v = (series[col][0] if series[col] else None) if col is not None else \
+                    fst and fst["last" if self.end is None else "avg"]
+                x = c.put(y, x, g["key"], a[f])
+                x = c.put(y, x, name + " ", a["dim"])
+                x = c.put(y, x, p.fmt(v), a["bold"]) + 2
+            x = self.peak_title(p, y, x, st, t1 - t0)
         elif col is not None:
             x = c.put(y, x, " at cursor ", a["y"] | a["bold"])
             if cells[col]:
@@ -440,12 +502,7 @@ class BoxUI:
                 x = c.put(y, x, p.fmt(st["last"]), a[p.color(st["last"])] | a["bold"])
             x = c.put(y, x, "  avg ", a["dim"])
             x = c.put(y, x, p.fmt(st["avg"]), a[p.color(st["avg"])])
-            x = c.put(y, x, "  peak ", a["dim"])
-            x = c.put(y, x, p.fmt(st["peak"]), a[p.color(st["peak"])] | a["bold"])
-            x = c.put(y, x, " at " + self.tfmt(st["peak_t"], t1 - t0), a["dim"])
-            if st["over"] is not None:
-                x = c.put(y, x, "  >=%s for " % (p.fmt(p.threshold()) if p.kind == "pct" else "%d cores" % self.ncpu), a["dim"])
-                x = c.put(y, x, fdur(st["over"]), a["r"] | a["bold"] if st["over"] else a["dim"])
+            x = self.peak_title(p, y, x + 2, st, t1 - t0)
         if st:
             lo, hi = (t0 + col * (t1 - t0) / cw, t0 + (col + 1) * (t1 - t0) / cw) if col is not None else (t0, t1)
             facts = self.row_details(lo, hi, st) if p.kind == "row" else \
@@ -453,7 +510,10 @@ class BoxUI:
             c.put(y, x + 3, g["sep"].join(facts), a["dim"])
 
         # axis, gridlines, limit line
-        scale = p.scale(max([cl[1] for cl in cells if cl] or [0]))
+        tallest = [cl[1] for cl in cells if cl]
+        for _, _, series in loads or ():                    # after a storm, 15m can outlast the 1m peak
+            tallest += [cl[0] for cl in series if cl and cl[0] == cl[0]]
+        scale = p.scale(max(tallest or [0]))
         top = y + 1
         limit_row = None
         if p.kind == "load" or (p.kind == "row" and scale > 100):
@@ -483,8 +543,23 @@ class BoxUI:
                 continue
             if limit:
                 self.severity[i] = max(self.severity[i], cell[1] / limit)
+            if loads:
+                values = {f: series[i][0] for f, _, series in loads if series[i] and series[i][0] == series[i][0]}
+                if values:
+                    c.layers(top, LEFT + i, rows, values, scale, limit_row, cursor=(i == col))
+                continue
             hot = p.threshold() is not None and cell[1] >= p.threshold()
             c.bar(top, LEFT + i, rows, cell[0], cell[1], scale, p.color(cell[0]), hot, cursor=(i == col))
+
+    def peak_title(self, p, y, x, st, span):
+        c, a = self.c, self.c.a
+        x = c.put(y, x, "peak ", a["dim"])
+        x = c.put(y, x, p.fmt(st["peak"]), a[p.color(st["peak"])] | a["bold"])
+        x = c.put(y, x, " at " + self.tfmt(st["peak_t"], span), a["dim"])
+        if st["over"] is not None:
+            x = c.put(y, x, "  >=%s for " % (p.fmt(p.threshold()) if p.kind == "pct" else "%d cores" % self.ncpu), a["dim"])
+            x = c.put(y, x, fdur(st["over"]), a["r"] | a["bold"] if st["over"] else a["dim"])
+        return x
 
     def row_details(self, t0, t1, st):
         out = ["memory peak %s" % fbytes(st["mem"])] if st.get("mem") else []

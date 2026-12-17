@@ -12,6 +12,7 @@ process was responsible.
 - **History at any zoom.** Switch between 1h, 3h, 6h, 12h, 1d, 2d, 3d, 7d,
   30d, 90d and 1y, or zoom with the mouse wheel. Bars show the average and
   a grey whisker shows the peak, so short spikes don't get averaged away.
+  Load shows the 1, 5 and 15 minute averages overlaid.
 - **Who did it.** Click any moment to see the top services, containers and
   processes at that time. Select a row to chart its own history.
 - **Saturation, not just usage.** Tasks waiting for a CPU, threads pinned

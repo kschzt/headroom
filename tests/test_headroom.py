@@ -243,6 +243,25 @@ class Rendering(unittest.TestCase):
         ui.draw()
         self.assertIn("AT CURSOR", scr.text())
 
+    def test_load_averages_overlay(self):
+        cells = {}
+        c = tui.Canvas(SimpleNamespace(), False, color=False)
+        c.a.a.update({k: k for k in ("l1", "l5", "l15")})
+        c.a.a.update({"%s_on_%s" % (f, b): (f, b) for f in ("l1", "l5", "l15") for b in ("l1", "l5", "l15")})
+        c.put = lambda y, x, text, attr=0: cells.__setitem__(y, (text, attr))
+
+        def draw(l1, l5, l15):                                         # 4 rows; 1.0 = one eighth of a cell
+            cells.clear()
+            c.layers(0, 0, 4, {"l1": l1, "l5": l5, "l15": l15}, 32.0)
+            return [cells.get(y) for y in (3, 2, 1, 0)]                # bottom row first
+
+        self.assertEqual(draw(20, 12, 4), [("▄", ("l15", "l5")), ("▄", ("l5", "l1")), ("▄", "l1"), None])
+        self.assertEqual(draw(4, 12, 20), [("▄", ("l1", "l5")), ("▄", ("l5", "l15")), ("▄", "l15"), None])
+        self.assertEqual(draw(1, 2, 3), [("▃", "l15"), None, None, None])          # tallest wins a shared cell
+        self.assertEqual(draw(8, 3, 2)[0], ("▂", ("l15", "l1")))                   # the thinnest is left out
+        self.assertEqual(draw(0, 0, 0)[1:], [None, None, None])
+        self.assertEqual(draw(99, 99, 99)[3][0], "█")                              # clipped to the panel
+
 
 class Fleet(unittest.TestCase):
     def test_layout_uses_the_height_and_scrolls(self):
