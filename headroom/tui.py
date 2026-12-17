@@ -4,7 +4,7 @@ import curses
 import math
 import time
 
-from . import __version__, pixels
+from . import __version__, crashlog, pixels
 from .store import recorder_status
 from .themes import DEFAULT, THEMES, rgb
 from .util import fbytes, fcputime, fdur
@@ -433,12 +433,18 @@ class BoxUI:
             x0 = x
             x = c.put(0, x, " %s " % name, a["tab"] if i == self.win else a["header"])
             self.tabs.append((x0, x, i))
-        right = ("LIVE  " + time.strftime("%a %H:%M:%S ") if self.end is None else
-                 "%s - %s  (%s ago) " % (self.tfmt(t0, max(t1 - t0, 2 * 86400)), self.tfmt(t1, max(t1 - t0, 2 * 86400)),
-                                        fdur(now - t1)))
+        if self.end is None:
+            rights = ["LIVE  " + time.strftime(fmt) for fmt in ("%a %H:%M:%S ", "%a %H:%M ", "%H:%M ")]
+            rights.append(time.strftime("%H:%M "))
+        else:
+            span = max(t1 - t0, 2 * 86400)
+            dates = "%s - %s " % (self.tfmt(t0, span), self.tfmt(t1, span))
+            rights = ["%s (%s ago) " % (dates, fdur(now - t1)), dates,
+                      "%s - %s " % (self.tfmt(t0, t1 - t0), self.tfmt(t1, t1 - t0)), "to %s " % self.tfmt(t1, t1 - t0)]
         if self.loading:
-            right = "loading history: %d days to go  " % self.loading + right
-        c.put(0, max(x + 1, W - len(right)), right, a["header"])
+            rights.insert(0, "loading history: %d days to go  " % self.loading + rights[0])
+        right = next((r for r in rights if x + len(r) <= W), "")       # the longest that fits
+        c.put(0, max(x, W - len(right)), right, a["header"])
 
     def ticks(self, t0, t1, cw):
         """[(column, label, strong)] at round local times."""
@@ -679,6 +685,8 @@ class BoxUI:
         for i, text, strong in ticks:
             if i <= last or i >= cw or (mark and i + len(text) + 1 >= mark[0] and i <= mark[1]):
                 continue
+            if i + 1 + len(text) > cw + 1:                  # no room: just the mark
+                text = ""
             last = c.put(y, LEFT + i, c.g["tick"] + text, a["bold"] if strong else a["dim"])
         if mark:
             c.put(y, LEFT + mark[0], mark[2], a["cursor"] | a["bold"])
@@ -951,6 +959,7 @@ class BoxUI:
             _, mx, my, _, bs = curses.getmouse()
         except curses.error:
             return
+        self.last_mouse = (mx, my, hex(bs))
         g = self.geo
         wheel_up, wheel_down = getattr(curses, "BUTTON4_PRESSED", 0x80000), getattr(curses, "BUTTON5_PRESSED", 0x200000)
         click = curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED | curses.BUTTON1_RELEASED
@@ -980,6 +989,11 @@ class BoxUI:
 
 
 def run(scr, args, history, recorder):
+    with crashlog.recording() as log:
+        loop(scr, args, history, recorder, log)
+
+
+def loop(scr, args, history, recorder, log):
     try:
         curses.curs_set(0)
     except curses.error:
@@ -1004,7 +1018,12 @@ def run(scr, args, history, recorder):
         if k == -1:
             continue
         for _ in range(50):                            # a held key or the wheel: catch up, then draw once
-            if k != curses.KEY_RESIZE and ui.key(k) is False:
+            ui.last_mouse = None
+            stay = k == curses.KEY_RESIZE or ui.key(k)
+            log.saw("%s%s" % (curses.keyname(k).decode("ascii", "replace"), ui.last_mouse or ""))
+            log.about = "%s window %s images %s screen %s" % (
+                args.theme, WINDOWS[ui.win][0], bool(ui.px), scr.getmaxyx())
+            if stay is False:
                 return
             scr.timeout(0)
             k = scr.getch()

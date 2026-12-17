@@ -8,7 +8,7 @@ import zlib
 from types import SimpleNamespace
 from unittest import mock
 
-from headroom import fleet, history, pixels, sampler, store, themes, tui
+from headroom import crashlog, fleet, history, pixels, sampler, store, themes, tui
 from headroom.util import process_name, unit_id, unit_label
 from fakesys import Clock, FakeBox
 
@@ -234,6 +234,13 @@ class Rendering(unittest.TestCase):
         ui = tui.BoxUI(scr, h, None, SimpleNamespace(ascii=False, window="3h", color=False))
         ui.draw()
         self.assertIn("CPU", scr.text())
+        for width in (100, 108, 110, 120):                             # nothing cut off at the right edge
+            narrow = FakeScreen(40, width)
+            tui.BoxUI(narrow, h, None, SimpleNamespace(ascii=False, window="3h", color=False)).draw()
+            lines = narrow.text().split("\n")
+            self.assertRegex(lines[0].rstrip(), r"( \d\d:\d\d(:\d\d)?| 1y)$")
+            axis = [line for line in lines if "╵" in line][0]
+            self.assertRegex(axis.rstrip(), r"(╵|\d\d:\d\d|[A-Za-z]{3})$")
         self.assertIn("app", scr.text())
         self.assertIn("bob: ctr x3 job", scr.text())                   # 3 containers, one row
         for key in "123456789gtnepTT" + "+-":
@@ -318,6 +325,13 @@ class Pixels(unittest.TestCase):
             with self.subTest(name):
                 self.check_colors(series, [themes.rgb(i) for i in t["load"]], themes.rgb(t["over"]), themes.rgb(t["cursor"]), t["glow"])
 
+    def test_fill_is_tinted_only_under_columns_over_the_warning_level(self):
+        chart = pixels.chart(200, 100, [([0.5] * 10 + [0.8] * 10, None)], lambda i, f: RED if f > .6 else GREEN, glow=True)
+        rows = self.rows(chart.png(0, 20, 20))
+        calm, hot = rows[60][20], rows[60][180]                        # the same height, below the level
+        self.assertGreater(calm[1], calm[0])
+        self.assertGreater(hot[0] - hot[1], calm[0] - calm[1] + 20)
+
     def check_colors(self, series, LOADS, OVER, MARK, glow):
         chart = pixels.chart(1600, 200, series, lambda i, f: OVER if f > .9 else LOADS[i], [100, 900], .9,
                              mark=MARK, danger=(OVER,), glow=glow)
@@ -325,6 +339,23 @@ class Pixels(unittest.TestCase):
         seen = {c[:3] for row in self.rows(chart.png(0, 100, 100, cursor=50)) for c in row if c[3] == 255}
         for rgb in LOADS + [OVER, MARK]:
             self.assertIn(rgb, seen)
+
+
+class CrashLog(unittest.TestCase):
+    def test_says_how_a_session_ended(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "log")
+            with crashlog.recording(path) as log:
+                log.saw("q")
+            with self.assertRaises(ZeroDivisionError):
+                with crashlog.recording(path) as log:
+                    log.saw("KEY_MOUSE(60, 12)")
+                    1 / 0
+            with open(path) as f:
+                text = f.read()
+        self.assertIn("\nquit\n", text)
+        self.assertIn("ZeroDivisionError", text)
+        self.assertIn("KEY_MOUSE(60, 12)", text)
 
 
 class Fleet(unittest.TestCase):

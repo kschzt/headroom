@@ -6,9 +6,9 @@ quiet: healthy numbers and limits aren't colored     glow: fills fade out below 
 """
 
 THEMES = {
-    "calm": dict(g=72, y=214, r=203, c=116, m=183, grey=239, dim=245, load=(33, 110, 195), over=203, cursor=255,
+    "calm": dict(g=72, y=214, r=203, c=116, m=183, grey=239, dim=245, load=(33, 153, 103), over=203, cursor=255,
                  header=236, selected=238, quiet=True, glow=True,
-                 charts={"cpu": 72, "mem": 140, "disk": 181, "netpct": 116, "net": 116}),
+                 charts={"cpu": 72, "mem": 140, "disk": 218, "netpct": 116, "net": 116}),
     "classic": dict(g=71, y=178, r=167, c=74, m=140, grey=239, dim=245, load=(32, 166, 36), over=161, cursor=178,
                     header=24, selected=237, quiet=False, glow=False, charts={}),
 }
