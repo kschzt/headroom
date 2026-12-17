@@ -14,9 +14,7 @@ import sys
 import time
 import zlib
 
-GREEN, YELLOW, RED = (95, 175, 95), (215, 175, 0), (215, 95, 95)
-CYAN, MAGENTA, GREY = (95, 175, 215), (175, 135, 215), (150, 160, 170)
-LOAD_COLORS, OVER = ((0, 135, 215), (215, 95, 0), (0, 175, 135)), (215, 0, 95)
+GREY = (150, 160, 170)
 MAX_WIDTH = 2400               # pixels; wider terminals get a slightly softer image
 SHADES = 8                     # antialiasing steps
 
@@ -146,8 +144,8 @@ class Palette:
 
 
 class Chart:
-    def __init__(self, pal, columns, h):
-        self.pal, self.columns, self.h = pal, columns, h
+    def __init__(self, pal, columns, h, mark):
+        self.pal, self.columns, self.h, self.mark = pal, columns, h, mark
 
     def png(self, first, last, cells, cursor=None):
         """PNG of cells first..last (of `cells` across), with the cursor line if it's in there."""
@@ -156,7 +154,7 @@ class Chart:
         if cursor is not None and first <= cursor < last:
             for x in range(2):
                 x += (cursor - first) * per + per // 2 - 1
-                columns[x] = bytes([self.pal.over(0, YELLOW, 1)]) * self.h
+                columns[x] = bytes([self.pal.over(0, self.mark, 1)]) * self.h
         w, h = len(columns), self.h
         tall = b"".join(columns)
         raw = b"".join([b"\0" + tall[y::h] for y in range(h)])
@@ -226,16 +224,19 @@ def _stroke(pal, columns, ys, width, colors, alpha=1.0):
                 col[r] = over(col[r], colors[r], shade[a], 20)      # coarse: it's one edge pixel
 
 
-def chart(w, h, series, color, ticks=(), limit=None, mid=False, line=3.0):
+def chart(w, h, series, color, ticks=(), limit=None, mid=False, line=3.0,
+          danger=(), mark=(255, 255, 255), limit_color=GREY, glow=False):
     """Draw one chart, w x h pixels.
 
     series: [(means, peaks or None)], each a list of fractions of the chart's height, or None;
         the first gets a fill and a grey peak shape, the rest are lines only.
     color(i, fraction): rgb of series i at that height.
     ticks: x positions in pixels. limit: fraction to draw the dashed limit line at.
+    danger: the colors that mean trouble; a peak up there is filled with it. mark: cursor color.
+    glow: the fill is strongest at the chart's highest line and fades to nothing at the bottom.
     """
     fracs = [(h - 1 - r) / float(h - 2) for r in range(h)]
-    pal = Palette([YELLOW] + sorted({color(i, f) for i in range(len(series)) for f in fracs}))
+    pal = Palette([mark] + sorted({color(i, f) for i in range(len(series)) for f in fracs}))
     # the fill fades from one severity color to the next, but the load limit is a sharp edge
     blur = (0,) if limit is not None else (-.045, -.03, -.015, 0, .015, .03, .045)
     fill = [tuple(sum(c) // len(blur) for c in zip(*(color(0, f + d) for d in blur))) for f in fracs]
@@ -243,18 +244,23 @@ def chart(w, h, series, color, ticks=(), limit=None, mid=False, line=3.0):
     def y_of(points):
         return [None if v is None else h - 1 - min(1.0, max(0.0, v)) * (h - 2) for v in curve(points, w)]
 
+    ys = [(y_of(m), y_of(p) if p else None) for m, p in series]
+    main, peaks = ys[0]
+    tallest = max(1.0, h - min([y for y in main if y is not None] or [0]))
     # strips: empty, under the peak, under the mean; on and off a gridline
     strips = {}
     for grid in (False, True):
         empty = [pal.add(GREY + (44,)) if grid or r == h - 1 or (mid and r == h // 2) else 0 for r in range(h)]
-        hot = [color(0, f) in (RED, OVER) for f in fracs]
-        peak = [pal.over(i, RED if k else GREY, 0.55 if k else 0.22) for i, k in zip(empty, hot)]
+        hot = [color(0, f) if color(0, f) in danger else None for f in fracs]
+        peak = [pal.over(i, k or GREY, 0.55 if k else 0.22) for i, k in zip(empty, hot)]
         steps = [round(min(1.0, max(0.0, f)) * 24) / 24 for f in fracs]
-        mean = [pal.over(i, rgb, 0.16 + 0.5 * s) for i, rgb, s in zip(empty, fill, steps)]
+        if glow:
+            shade = [0.04 + 0.42 * round(min(1.0, (h - r) / tallest) ** 1.3 * 32) / 32 for r in range(h)]
+        else:
+            shade = [0.16 + 0.5 * s for s in steps]
+        mean = [pal.over(i, rgb, s) for i, rgb, s in zip(empty, fill, shade)]
         strips[grid] = bytes(empty), bytes(peak), bytes(mean)
     grids = {x + d for x in ticks for d in (0, 1)}
-    ys = [(y_of(m), y_of(p) if p else None) for m, p in series]
-    main, peaks = ys[0]
     dash = int(round(h - 1 - limit * (h - 2))) if limit is not None else None
     columns = []
     for x in range(w):
@@ -267,10 +273,10 @@ def chart(w, h, series, color, ticks=(), limit=None, mid=False, line=3.0):
         if dash is not None and x % 14 < 9:
             for r in (dash, dash + 1):
                 if 0 <= r < h:
-                    col[r] = pal.over(col[r], RED, 0.75)
+                    col[r] = pal.over(col[r], limit_color, 0.75)
         columns.append(col)
     if peaks:
-        _stroke(pal, columns, peaks, 1.5, [RED if k else GREY for k in hot], 0.5)
+        _stroke(pal, columns, peaks, 1.5, [k or GREY for k in hot], 0.5)
     for i in [0] + list(range(len(series) - 1, 0, -1)):
         _stroke(pal, columns, ys[i][0], line, [color(i, f) for f in fracs])
-    return Chart(pal, columns, h)
+    return Chart(pal, columns, h, mark)

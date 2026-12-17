@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 from . import __version__
+from .themes import DEFAULT, THEMES
 
 DATA_DIR = "/var/lib/headroom"
 
@@ -117,6 +118,7 @@ def main(argv=None):
     ap.add_argument("--dir", help="data directory (default %s, or ~/.local/share/headroom)" % DATA_DIR)
     ap.add_argument("--ascii", action="store_true", help="no Unicode block characters")
     ap.add_argument("--blocks", action="store_true", help="draw charts with characters even if the terminal can show images")
+    ap.add_argument("--theme", choices=list(THEMES), default=DEFAULT, help="colors (default %(default)s; T switches)")
     ap.add_argument("--record", action="store_true", help="record only, no UI (what the service runs)")
     ap.add_argument("--no-record", action="store_true", help="never record from the UI")
     ap.add_argument("--interval", type=float, default=5.0, help="seconds between samples (default 5)")

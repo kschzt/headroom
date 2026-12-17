@@ -8,7 +8,7 @@ import zlib
 from types import SimpleNamespace
 from unittest import mock
 
-from headroom import fleet, history, pixels, sampler, store, tui
+from headroom import fleet, history, pixels, sampler, store, themes, tui
 from headroom.util import process_name, unit_id, unit_label
 from fakesys import Clock, FakeBox
 
@@ -187,6 +187,9 @@ class FakeScreen:
         self.h, self.w = h, w
         self.erase()
 
+    def clearok(self, flag):
+        pass
+
     def getmaxyx(self):
         return self.h, self.w
 
@@ -233,7 +236,7 @@ class Rendering(unittest.TestCase):
         self.assertIn("CPU", scr.text())
         self.assertIn("app", scr.text())
         self.assertIn("bob: ctr x3 job", scr.text())                   # 3 containers, one row
-        for key in "123456789gtnep" + "+-":
+        for key in "123456789gtnepTT" + "+-":
             ui.key(ord(key))
             ui.draw()
         ui.key(ord("t"))
@@ -272,6 +275,9 @@ class Rendering(unittest.TestCase):
         self.assertEqual(draw(19, 12, 4, 20)[2], ("▃", "l1"))
 
 
+GREEN, RED = (95, 175, 95), (215, 95, 95)
+
+
 class Pixels(unittest.TestCase):
     def rows(self, png):
         """Decode one of our own PNGs to rows of RGBA."""
@@ -294,7 +300,7 @@ class Pixels(unittest.TestCase):
         self.assertGreater(max(ys[:40]), 0.95)
 
     def test_chart_and_cursor_slices(self):
-        chart = pixels.chart(80, 40, [([0.5] * 20, [0.9] * 20)], lambda i, f: pixels.RED if f >= .85 else pixels.GREEN)
+        chart = pixels.chart(80, 40, [([0.5] * 20, [0.9] * 20)], lambda i, f: RED if f >= .85 else GREEN)
         full = self.rows(chart.png(0, 10, 10))
         self.assertEqual((len(full), len(full[0])), (40, 80))
         self.assertEqual(full[0][40][3], 0)                            # empty is transparent
@@ -308,10 +314,16 @@ class Pixels(unittest.TestCase):
     def test_every_line_keeps_its_own_color(self):
         busy = [0.5 + 0.45 * math.sin(i * 1.7) for i in range(200)]
         series = [(busy, [min(1.0, v + .1) for v in busy]), ([v * .8 for v in busy], None), ([v * .6 for v in busy], None)]
-        chart = pixels.chart(1600, 200, series, lambda i, f: pixels.OVER if f > .9 else pixels.LOAD_COLORS[i], [100, 900], .9)
+        for name, t in themes.THEMES.items():
+            with self.subTest(name):
+                self.check_colors(series, [themes.rgb(i) for i in t["load"]], themes.rgb(t["over"]), themes.rgb(t["cursor"]), t["glow"])
+
+    def check_colors(self, series, LOADS, OVER, MARK, glow):
+        chart = pixels.chart(1600, 200, series, lambda i, f: OVER if f > .9 else LOADS[i], [100, 900], .9,
+                             mark=MARK, danger=(OVER,), glow=glow)
         self.assertLessEqual(len(chart.pal.colors), 256)
         seen = {c[:3] for row in self.rows(chart.png(0, 100, 100, cursor=50)) for c in row if c[3] == 255}
-        for rgb in pixels.LOAD_COLORS + (pixels.OVER, pixels.YELLOW):
+        for rgb in LOADS + [OVER, MARK]:
             self.assertIn(rgb, seen)
 
 

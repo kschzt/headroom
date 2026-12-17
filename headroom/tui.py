@@ -6,6 +6,7 @@ import time
 
 from . import __version__, pixels
 from .store import recorder_status
+from .themes import DEFAULT, THEMES, rgb
 from .util import fbytes, fcputime, fdur
 
 WINDOWS = [("1h", 3600), ("3h", 3 * 3600), ("6h", 6 * 3600), ("12h", 12 * 3600), ("1d", 86400),
@@ -36,7 +37,7 @@ HELP = """headroom {v}
   enter                drill into the selected unit's processes   bksp  back
   g                    services & containers  <->  processes
   c p m i w            sort by cpu, peak, memory, io, waiting
-  t                    hide the table      esc  clear      q  quit
+  t                    hide the table      T  colors      esc  clear      q  quit
 
 Bars are averages; the grey whisker is the peak; a red cap means it hit the limit.
 LOAD overlays the 1, 5 and 15 minute averages, all from zero: 1m on top = rising.
@@ -50,8 +51,8 @@ class Theme:
     NAMES = ("g", "y", "r", "c", "m", "grey", "dim")
     LAYERS = tuple(f for f, _ in LOADS)
 
-    def __init__(self, color=True):
-        self.color = False
+    def __init__(self, color=True, name="classic"):
+        self.color, self.quiet, self.charts = False, False, ()
         self.a = {k: 0 for k in self.NAMES + ("bold", "header", "tab", "selected")}
         self.a.update(bold=curses.A_BOLD, header=curses.A_REVERSE, tab=curses.A_REVERSE | curses.A_BOLD,
                       selected=curses.A_REVERSE, dim=curses.A_DIM)
@@ -64,19 +65,23 @@ class Theme:
         except curses.error:
             bg = curses.COLOR_BLACK
         rich = curses.COLORS >= 256
-        fg = dict(zip(self.NAMES, (71, 178, 167, 74, 140, 239, 245) if rich else
+        t = THEMES[name if rich else "classic"]
+        self.quiet, self.charts = t["quiet"], t["charts"]
+        fg = dict(zip(self.NAMES, [t[k] for k in self.NAMES] if rich else
                       (curses.COLOR_GREEN, curses.COLOR_YELLOW, curses.COLOR_RED, curses.COLOR_CYAN,
                        curses.COLOR_MAGENTA, 8 if curses.COLORS >= 16 else curses.COLOR_BLUE,
                        8 if curses.COLORS >= 16 else curses.COLOR_WHITE)))
         pairs = [(k, fg[k], bg) for k in self.NAMES]
-        pairs += [("on_" + k, fg[k], fg["grey"]) for k in ("g", "y", "r", "c", "m")]   # bar top with whisker
-        layers = self.LAYERS + ("over",)                    # "over": a red that stands apart from l5's orange
-        fg.update(zip(layers, (32, 166, 36, 161) if rich else
+        fg.update(self.charts, cursor=t["cursor"] if rich else fg["y"])
+        pairs += [(k, fg[k], bg) for k in list(self.charts) + ["cursor"]]
+        pairs += [("on_" + k, fg[k], fg["grey"]) for k in ["g", "y", "r", "c", "m"] + list(self.charts)]   # bar top with whisker
+        layers = self.LAYERS + ("over",)
+        fg.update(zip(layers, t["load"] + (t["over"],) if rich else
                       (curses.COLOR_BLUE, curses.COLOR_YELLOW, curses.COLOR_CYAN, curses.COLOR_RED)))
         pairs += [(k, fg[k], bg) for k in layers]
         pairs += [(k + "_on_" + b, fg[k], fg[b]) for k in self.LAYERS for b in layers if b != k]
-        pairs += [("header", curses.COLOR_WHITE, 24 if rich else curses.COLOR_BLUE),
-                  ("selected", curses.COLOR_WHITE, 237 if rich else curses.COLOR_BLUE)]
+        pairs += [("header", curses.COLOR_WHITE, t["header"] if rich else curses.COLOR_BLUE),
+                  ("selected", curses.COLOR_WHITE, t["selected"] if rich else curses.COLOR_BLUE)]
         for n, (k, f, b) in enumerate(pairs, 1):
             try:
                 curses.init_pair(n, f, b)
@@ -94,10 +99,10 @@ class Theme:
 class Canvas:
     """Clipped drawing on a curses window."""
 
-    def __init__(self, scr, ascii_only, color=True):
+    def __init__(self, scr, ascii_only, color=True, theme="classic"):
         self.scr = scr
         self.g = GLYPHS["ascii" if ascii_only else "utf"]
-        self.a = Theme(color)
+        self.a = Theme(color, theme)
         self.note, self.note_until = "", 0.0
 
     def size(self):
@@ -135,7 +140,7 @@ class Canvas:
             elif ep > lo:
                 self.put(yy, x, g["bar"][min(8, ep - lo)], a["r"] if cap_hot and ep <= lo + 8 else a["grey"])
             elif cursor:
-                self.put(yy, x, g["axis"], a["y"] | a["bold"])
+                self.put(yy, x, g["axis"], a["cursor"] | a["bold"])
 
     def layers(self, y, x, rows, values, scale, limit=None, cursor=False):
         """One chart column of overlaid bars, all from zero, the shortest in front. values: {color: value}.
@@ -156,7 +161,7 @@ class Canvas:
             top, color = bars[-1]
             if top <= lo:
                 if cursor:
-                    self.put(yy, x, g["axis"], a["y"] | a["bold"])
+                    self.put(yy, x, g["axis"], a["cursor"] | a["bold"])
                 continue
             if top < lo + 8:
                 self.put(yy, x, g["bar"][top - lo], a[color])
@@ -326,7 +331,8 @@ SORT_VALUE = {
 
 class BoxUI:
     def __init__(self, scr, history, recorder, args):
-        self.c = Canvas(scr, args.ascii, color=getattr(args, "color", True))
+        self.theme = getattr(args, "theme", DEFAULT)
+        self.c = Canvas(scr, args.ascii, color=getattr(args, "color", True), theme=self.theme)
         self.h, self.rec = history, recorder
         self.win = next((i for i, w in enumerate(WINDOWS) if w[0] == args.window), 0)
         self.end = self.cursor = None              # end None = live
@@ -489,7 +495,7 @@ class BoxUI:
             c.put(y, x, " no data here" if p.kind != "row" else " not among the stored top rows here", a["dim"])
         elif loads:
             if col is not None:
-                x = c.put(y, x, " at cursor", a["y"] | a["bold"])
+                x = c.put(y, x, " at cursor", a["cursor"] | a["bold"])
             elif self.end is not None:
                 x = c.put(y, x, " avg", a["dim"])
             x += 1
@@ -502,18 +508,18 @@ class BoxUI:
                 x = c.put(y, x, p.fmt(v), a["bold"]) + 2
             x = self.peak_title(p, y, x, st, t1 - t0)
         elif col is not None:
-            x = c.put(y, x, " at cursor ", a["y"] | a["bold"])
+            x = c.put(y, x, " at cursor ", a["cursor"] | a["bold"])
             if cells[col]:
                 for word, v in (("avg ", cells[col][0]), ("  max ", cells[col][1])):
                     x = c.put(y, x, word, a["dim"])
-                    x = c.put(y, x, p.fmt(v), a[p.color(v)] | a["bold"])
+                    x = c.put(y, x, p.fmt(v), self.ink(p, v) | a["bold"])
             x = c.put(y, x, "   window avg %s peak %s" % (p.fmt(st["avg"]), p.fmt(st["peak"])), a["dim"])
         else:
             if self.end is None and p.kind != "row":
                 x = c.put(y, x, " now ", a["dim"])
-                x = c.put(y, x, p.fmt(st["last"]), a[p.color(st["last"])] | a["bold"])
+                x = c.put(y, x, p.fmt(st["last"]), self.ink(p, st["last"]) | a["bold"])
             x = c.put(y, x, "  avg ", a["dim"])
-            x = c.put(y, x, p.fmt(st["avg"]), a[p.color(st["avg"])])
+            x = c.put(y, x, p.fmt(st["avg"]), self.ink(p, st["avg"]))
             x = self.peak_title(p, y, x + 2, st, t1 - t0)
         if st:
             lo, hi = (t0 + col * (t1 - t0) / cw, t0 + (col + 1) * (t1 - t0) / cw) if col is not None else (t0, t1)
@@ -536,21 +542,22 @@ class BoxUI:
             labels[rows - 1 - limit_row] = "%dc" % self.ncpu if p.kind == "load" else "1core"
         elif p.kind == "pct" and rows >= 4:
             labels[(rows - 1) // 2] = "50%"
+        alarm = not a.quiet or p.threshold() is not None and max(tallest or [0]) >= p.threshold()
         for r in range(rows):
             c.put(top + r, LEFT - 1, g["axis"], a["grey"])
             if r in labels:
-                c.put(top + r, 0, "%6s" % labels[r], a["r"] if labels[r].endswith("c") else a["dim"])
+                c.put(top + r, 0, "%6s" % labels[r], a["r"] if labels[r].endswith("c") and alarm else a["dim"])
             if self.px:
                 continue                                    # the image covers the rest of these cells
             if rows - 1 - r == limit_row:
-                c.put(top + r, LEFT, g["limit"] * cw, (a["r"] if p.kind == "load" else a["grey"]) | a["dim"])
+                c.put(top + r, LEFT, g["limit"] * cw, (a["r"] if p.kind == "load" and alarm else a["grey"]) | a["dim"])
             else:
                 for tc, _, _ in ticks:
                     if 0 <= tc < cw:
                         c.put(top + r, LEFT + tc, g["grid"], a["grey"])
 
         if self.px:
-            self.pixel_chart(p, top, rows, t0, t1, cw, ticks, col, scale, loads)
+            self.pixel_chart(p, top, rows, t0, t1, cw, ticks, col, scale, loads, alarm)
 
         # bars
         limit = p.limit()
@@ -572,9 +579,26 @@ class BoxUI:
                         c.put(top + rows - 1 - limit_row, LEFT + i, g["key"][0], a["over"])
                 continue
             hot = p.threshold() is not None and cell[1] >= p.threshold()
-            c.bar(top, LEFT + i, rows, cell[0], cell[1], scale, p.color(cell[0]), hot, cursor=(i == col))
+            c.bar(top, LEFT + i, rows, cell[0], cell[1], scale, self.hue(p, cell[0]), hot, cursor=(i == col))
 
-    def pixel_chart(self, p, y, rows, t0, t1, cw, ticks, col, scale, loads):
+    def ink(self, p, v):
+        """How to print a value: in a quiet theme only trouble gets a color."""
+        k = p.color(v)
+        return 0 if self.c.a.quiet and k not in "yr" else self.c.a[k]
+
+    def hue(self, p, v):
+        """Color name for p's chart at value v: the chart's own while all is fine."""
+        k = p.color(v)
+        return p.field if k in "gc" and p.field in self.c.a.charts else k
+
+    def switch_theme(self):
+        names = list(THEMES)
+        self.theme = names[(names.index(self.theme) + 1) % len(names)]
+        self.c.a = Theme(self.c.a.color, self.theme)
+        self.c.scr.clearok(True)
+        self.c.flash("theme: " + self.theme)
+
+    def pixel_chart(self, p, y, rows, t0, t1, cw, ticks, col, scale, loads, alarm):
         """Queue this panel's chart as an image; same geometry as the blocks, so the mouse just works."""
         n = cw * 2                                          # points: finer than blocks, still smooth
         fit = lambda v: v / scale if v == v else None
@@ -585,23 +609,26 @@ class BoxUI:
         series = [([fit(d[0]) if d else None for d in s], None if i else [fit(d[1]) if d else None for d in s])
                   for i, s in enumerate(data)]
         limit = self.ncpu / scale if p.kind == "load" else 100 / scale if p.kind == "row" and scale > 100 else None
-        levels = {"g": pixels.GREEN, "y": pixels.YELLOW, "r": pixels.RED, "c": pixels.CYAN, "m": pixels.MAGENTA}
+        t = THEMES[self.theme]
+        levels = {k: rgb(v) for k, v in list(t["charts"].items()) + [(k, t[k]) for k in "gyrcm"]}
+        load, over, red = [rgb(i) for i in t["load"]], rgb(t["over"]), rgb(t["r"])
 
         def color(i, frac):
             if loads:
-                return pixels.OVER if frac > limit else pixels.LOAD_COLORS[i]
-            return levels[p.color(frac * scale)]
+                return over if frac > limit else load[i]
+            return levels[self.hue(p, frac * scale)]
         w, h = self.px.size(cw, rows)
         per = w // cw
         at = [i * per + per // 2 - 1 for i, _, _ in ticks if 0 <= i < cw]
-        key = (p.name, w, h, scale, tuple(at), repr(series))
+        key = (self.theme, p.name, alarm, w, h, scale, tuple(at), repr(series))
         self.charts.append((y, LEFT, cw, rows, key, lambda: pixels.chart(
-            w, h, series, color, at, limit, mid=p.kind == "pct", line=max(1.5, per / 5.5)), col))
+            w, h, series, color, at, limit, mid=p.kind == "pct", line=max(1.5, per / 5.5),
+            danger=(red, over), mark=rgb(t["cursor"]), limit_color=red if alarm else pixels.GREY, glow=t["glow"]), col))
 
     def peak_title(self, p, y, x, st, span):
         c, a = self.c, self.c.a
         x = c.put(y, x, "peak ", a["dim"])
-        x = c.put(y, x, p.fmt(st["peak"]), a[p.color(st["peak"])] | a["bold"])
+        x = c.put(y, x, p.fmt(st["peak"]), self.ink(p, st["peak"]) | a["bold"])
         x = c.put(y, x, " at " + self.tfmt(st["peak_t"], span), a["dim"])
         if st["over"] is not None:
             x = c.put(y, x, "  >=%s for " % (p.fmt(p.threshold()) if p.kind == "pct" else "%d cores" % self.ncpu), a["dim"])
@@ -638,7 +665,7 @@ class BoxUI:
         for i, kind in best.items():
             c.put(y, LEFT + i, c.g["events"].get(kind, "?"), color.get(kind, 0))
         if col is not None and col not in best:
-            c.put(y, LEFT + col, c.g["axis"], a["y"] | a["bold"])
+            c.put(y, LEFT + col, c.g["axis"], a["cursor"] | a["bold"])
 
     def axis(self, y, ticks, cw, col, t0, step):
         c, a = self.c, self.c.a
@@ -654,16 +681,16 @@ class BoxUI:
                 continue
             last = c.put(y, LEFT + i, c.g["tick"] + text, a["bold"] if strong else a["dim"])
         if mark:
-            c.put(y, LEFT + mark[0], mark[2], a["y"] | a["bold"])
+            c.put(y, LEFT + mark[0], mark[2], a["cursor"] | a["bold"])
 
     def table(self, y, height, t0, t1, W, at_cursor):
         c, a, h = self.c, self.c.a, self.h
         bottom = y + height
         # title line
-        x = c.put(y, 0, " AT CURSOR " if at_cursor else " WINDOW ", (a["y"] if at_cursor else 0) | a["bold"])
+        x = c.put(y, 0, " AT CURSOR " if at_cursor else " WINDOW ", (a["cursor"] if at_cursor else 0) | a["bold"])
         fmt_span = t1 - t0 if at_cursor else self.span()
         x = c.put(y, x, "%s - %s " % (self.tfmt(t0, max(fmt_span, 2 * 86400)), self.tfmt(t1, max(fmt_span, 2 * 86400))),
-                  a["y"] if at_cursor else a["dim"])
+                  a["cursor"] if at_cursor else a["dim"])
         for v, name in (("units", "services & containers"), ("procs", "processes")):
             x = c.put(y, x + 1, " %s " % name, a["tab"] if self.view == v else a["dim"])
         if self.drill is not None and self.view == "procs":
@@ -826,6 +853,8 @@ class BoxUI:
             self.sort = SORTS[ch]
         elif ch == "t":
             self.show_table = not self.show_table
+        elif ch == "T":
+            self.switch_theme()
         elif ch == "?":
             self.show_help = True
         return True
