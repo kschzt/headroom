@@ -531,7 +531,12 @@ class BoxUI:
             lo, hi = (t0 + col * (t1 - t0) / cw, t0 + (col + 1) * (t1 - t0) / cw) if col is not None else (t0, t1)
             facts = self.row_details(lo, hi, st) if p.kind == "row" else \
                 panel_details(p.field, lambda f: h.stats(f, lo, hi), h.events_between(lo, hi))
-            c.put(y, x + 3, g["sep"].join(facts), a["dim"])
+            line = ""
+            for fact in facts:                              # whole facts only: skip what doesn't fit
+                longer = line + (g["sep"] if line else "") + fact
+                if x + 3 + len(longer) <= c.size()[1]:
+                    line = longer
+            c.put(y, x + 3, line, a["dim"])
 
         # axis, gridlines, limit line
         tallest = [cl[1] for cl in cells if cl]

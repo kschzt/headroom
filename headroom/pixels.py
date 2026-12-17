@@ -262,13 +262,14 @@ def chart(w, h, series, color, ticks=(), limit=None, mid=False, line=3.0,
         strips[grid] = bytes(empty), bytes(peak), bytes(mean)
     grids = {x + d for x in ticks for d in (0, 1)}
     dash = int(round(h - 1 - limit * (h - 2))) if limit is not None else None
-    # in a glowing chart, a column that's over the warning level is tinted some way down too
+    # in a glowing chart, a column that's clearly over the warning level is tinted some way down too
     over_warn = [r for r in range(h) if color(0, fracs[r]) != color(0, 0.0)] if glow and limit is None else []
+    tint_at = max(over_warn) - h * 0.05 if over_warn else -1
     tints = {}
 
     def tinted(m, grid):
         if (m, grid) not in tints:
-            strength = 0.6 * min(4, 1 + int((max(over_warn) - m) / (h * 0.0125))) / 4
+            strength = 0.6 * min(4, 1 + int((tint_at - m) / (h * 0.0125))) / 4
             fade = [strength * round(max(0.0, 1 - d / (h * 0.5)) * 12) / 12 for d in range(h - m)]
             tints[m, grid] = bytes(pal.over(i, color(0, fracs[m]), f, 12) if f else i
                                    for i, f in zip(strips[grid][2][m:], fade))
@@ -281,7 +282,7 @@ def chart(w, h, series, color, ticks=(), limit=None, mid=False, line=3.0,
         p = peaks[x] if peaks else None
         m = h if m is None else int(m)
         p = m if p is None else min(m, int(p))
-        col = bytearray(empty[:p] + peak[p:m] + (tinted(m, x in grids) if over_warn and m <= max(over_warn) else mean[m:]))
+        col = bytearray(empty[:p] + peak[p:m] + (tinted(m, x in grids) if m <= tint_at else mean[m:]))
         if dash is not None and x % 14 < 9:
             for r in (dash, dash + 1):
                 if 0 <= r < h:

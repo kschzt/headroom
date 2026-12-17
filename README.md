@@ -10,9 +10,11 @@ process was responsible.
 ![A week on a 32-core web server](docs/overview.png)
 
 - **History at any zoom.** Switch between 1h, 3h, 6h, 12h, 1d, 2d, 3d, 7d,
-  30d, 90d and 1y, or zoom with the mouse wheel. Bars show the average and
-  a grey whisker shows the peak, so short spikes don't get averaged away.
+  30d, 90d and 1y, or zoom with the mouse wheel. Charts show the average,
+  with the peak in grey behind it, so short spikes don't get averaged away.
   Load shows the 1, 5 and 15 minute averages overlaid.
+- **Smooth charts in iTerm2**, drawn as images, over ssh too. Any other
+  terminal, and tmux, gets the same charts in block characters.
 - **Who did it.** Click any moment to see the top services, containers and
   processes at that time. Select a row to chart its own history.
 - **Saturation, not just usage.** Tasks waiting for a CPU, threads pinned
@@ -65,6 +67,7 @@ thing declaratively.
 | `c` `p` `m` `i` `w` | sort by cpu, peak, memory, io, waiting |
 | `[` `]` PgUp PgDn, `0` | pan; back to live |
 | `t`, `?`, `q` | hide the table, help, quit |
+| `T` | switch colors (or start with `--theme classic`) |
 
 ![Zoomed in on an incident, with one process's history](docs/row.png)
 
@@ -158,6 +161,8 @@ The code is in `headroom/`. Each module has one job:
 | `store.py` | file format and rollups |
 | `history.py` | loading and queries |
 | `tui.py`, `fleet.py` | the interfaces |
+| `pixels.py`, `themes.py` | charts as images, colors |
+| `crashlog.py` | how the last sessions ended |
 | `cli.py` | flags and `--install` |
 
 ## License
