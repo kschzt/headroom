@@ -14,7 +14,8 @@ process was responsible.
   with the peak in grey behind it, so short spikes don't get averaged away.
   Load shows the 1, 5 and 15 minute averages overlaid.
 - **Smooth charts in iTerm2**, drawn as images, over ssh too. Any other
-  terminal, and tmux, gets the same charts in block characters.
+  terminal, and tmux, gets the same charts in block characters (`--blocks`
+  forces those).
 - **Who did it.** Click any moment to see the top services, containers and
   processes at that time. Select a row to chart its own history.
 - **Saturation, not just usage.** Tasks waiting for a CPU, threads pinned
@@ -158,12 +159,14 @@ The code is in `headroom/`. Each module has one job:
 | Module | Job |
 |---|---|
 | `sampler.py` | read the kernel |
+| `recorder.py` | the sampling loop |
 | `store.py` | file format and rollups |
 | `history.py` | loading and queries |
 | `tui.py`, `fleet.py` | the interfaces |
 | `pixels.py`, `themes.py` | charts as images, colors |
-| `crashlog.py` | how the last sessions ended |
+| `crashlog.py` | a note in `~/.headroom-crash.log` if it crashes |
 | `cli.py` | flags and `--install` |
+| `util.py` | small shared helpers |
 
 ## License
 

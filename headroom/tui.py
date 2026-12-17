@@ -39,7 +39,7 @@ HELP = """headroom {v}
   c p m i w            sort by cpu, peak, memory, io, waiting
   t                    hide the table      T  colors      esc  clear      q  quit
 
-Bars are averages; the grey whisker is the peak; a red cap means it hit the limit.
+Charts show the average, with the peak in grey behind; red at the top means it hit the limit.
 LOAD overlays the 1, 5 and 15 minute averages, all from zero: 1m on top = rising.
 Above the core count it turns red; a red mark on that line is a shorter spike.
 CPU% is exact scheduler time (/proc/schedstat), not tick samples.

@@ -1,4 +1,4 @@
-"""A note of how each session ended, and what was pressed just before, in ~/.headroom-crash.log."""
+"""When a session ends unexpectedly, a note of why and what was pressed just before, in ~/.headroom-crash.log."""
 
 import collections
 import contextlib
@@ -33,7 +33,7 @@ class Session:
 
 @contextlib.contextmanager
 def recording(path=PATH):
-    """Log how the block ends: normally, by an exception, by a signal, or by a crash inside Python itself."""
+    """Log it if the block ends by an exception, a signal, or a crash inside Python itself; not a normal quit."""
     s = Session(path)
     old = {}
 
@@ -46,7 +46,8 @@ def recording(path=PATH):
         old = {n: signal.signal(n, killed) for n in (signal.SIGHUP, signal.SIGTERM)}
     try:
         yield s
-        s.end("quit")
+    except KeyboardInterrupt:
+        raise
     except BaseException:
         s.end(traceback.format_exc())
         raise

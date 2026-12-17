@@ -342,18 +342,18 @@ class Pixels(unittest.TestCase):
 
 
 class CrashLog(unittest.TestCase):
-    def test_says_how_a_session_ended(self):
+    def test_notes_crashes_but_not_a_normal_quit(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "log")
             with crashlog.recording(path) as log:
                 log.saw("q")
+            self.assertEqual(os.path.getsize(path), 0)
             with self.assertRaises(ZeroDivisionError):
                 with crashlog.recording(path) as log:
                     log.saw("KEY_MOUSE(60, 12)")
                     1 / 0
             with open(path) as f:
                 text = f.read()
-        self.assertIn("\nquit\n", text)
         self.assertIn("ZeroDivisionError", text)
         self.assertIn("KEY_MOUSE(60, 12)", text)
 
