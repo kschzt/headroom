@@ -116,6 +116,7 @@ def main(argv=None):
     ap.add_argument("--window", default="1h", help="initial window: 1h 3h 6h 12h 1d 2d 3d 7d 30d 90d 1y")
     ap.add_argument("--dir", help="data directory (default %s, or ~/.local/share/headroom)" % DATA_DIR)
     ap.add_argument("--ascii", action="store_true", help="no Unicode block characters")
+    ap.add_argument("--blocks", action="store_true", help="draw charts with characters even if the terminal can show images")
     ap.add_argument("--record", action="store_true", help="record only, no UI (what the service runs)")
     ap.add_argument("--no-record", action="store_true", help="never record from the UI")
     ap.add_argument("--interval", type=float, default=5.0, help="seconds between samples (default 5)")
@@ -177,7 +178,8 @@ def main(argv=None):
                 directory, "recorder pid %s is running" % pid if running else "no write access"))
         return run_forever(Recorder(directory, *keep), args.interval)
 
-    from . import tui
+    from . import pixels, tui
+    args.cell = None if args.blocks or args.ascii else pixels.detect()
     recorder = Recorder(directory, *keep) if not args.no_record and acquire_lock(directory) is not None else None
     try:
         curses.wrapper(tui.run, args, History(directory), recorder)

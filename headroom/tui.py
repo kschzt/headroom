@@ -4,7 +4,7 @@ import curses
 import math
 import time
 
-from . import __version__
+from . import __version__, pixels
 from .store import recorder_status
 from .util import fbytes, fcputime, fdur
 
@@ -337,6 +337,9 @@ class BoxUI:
         self.host, self.ncpu, self.memtotal, self.btime = box["host"], box["ncpu"], box["mem"] or 1, box.get("btime")
         self.status, self.status_at = (False, None), 0.0
         self.geo, self.tabs, self.severity = None, [], []
+        cell = getattr(args, "cell", None)         # set if the terminal can show images
+        self.px = pixels.Screen(cell) if cell and self.c.a.color and not args.ascii else None
+        self.charts = []
 
     # ------------------------------------------------------------ geometry
     def span(self):
@@ -393,7 +396,7 @@ class BoxUI:
 
         ticks = self.ticks(t0, t1, cw)
         self.header(now, t0, t1, W)
-        self.severity = [0.0] * cw
+        self.severity, self.charts = [0.0] * cw, []
         for i, p in enumerate(panels):
             self.panel(p, 1 + i * height, height, t0, t1, cw, ticks, col)
         y = self.geo["y1"]
@@ -409,7 +412,10 @@ class BoxUI:
         self.footer(H - 1, W)
         if self.show_help:
             self.help(H, W)
-        c.scr.refresh()
+        if self.px:
+            self.px.show(c.scr, self.charts, hidden=self.show_help)
+        else:
+            c.scr.refresh()
 
     def header(self, now, t0, t1, W):
         c, a = self.c, self.c.a
@@ -534,6 +540,8 @@ class BoxUI:
             c.put(top + r, LEFT - 1, g["axis"], a["grey"])
             if r in labels:
                 c.put(top + r, 0, "%6s" % labels[r], a["r"] if labels[r].endswith("c") else a["dim"])
+            if self.px:
+                continue                                    # the image covers the rest of these cells
             if rows - 1 - r == limit_row:
                 c.put(top + r, LEFT, g["limit"] * cw, (a["r"] if p.kind == "load" else a["grey"]) | a["dim"])
             else:
@@ -541,14 +549,21 @@ class BoxUI:
                     if 0 <= tc < cw:
                         c.put(top + r, LEFT + tc, g["grid"], a["grey"])
 
+        if self.px:
+            self.pixel_chart(p, top, rows, t0, t1, cw, ticks, col, scale, loads)
+
         # bars
         limit = p.limit()
         for i, cell in enumerate(cells):
+            if cell is None and self.px:
+                continue
             if cell is None:
                 c.put(top + rows - 1, LEFT + i, g["gap"], a["grey"])
                 continue
             if limit:
                 self.severity[i] = max(self.severity[i], cell[1] / limit)
+            if self.px:
+                continue
             if loads:
                 values = {f: series[i][0] for f, _, series in loads if series[i] and series[i][0] == series[i][0]}
                 if values:
@@ -558,6 +573,30 @@ class BoxUI:
                 continue
             hot = p.threshold() is not None and cell[1] >= p.threshold()
             c.bar(top, LEFT + i, rows, cell[0], cell[1], scale, p.color(cell[0]), hot, cursor=(i == col))
+
+    def pixel_chart(self, p, y, rows, t0, t1, cw, ticks, col, scale, loads):
+        """Queue this panel's chart as an image; same geometry as the blocks, so the mouse just works."""
+        n = cw * 2                                          # points: finer than blocks, still smooth
+        fit = lambda v: v / scale if v == v else None
+        if p.kind == "row":
+            data = [self.h.row_series(self.selected, t0, t1, n)]
+        else:
+            data = [self.h.series(f, t0, t1, n) for f in ([f for f, _, _ in loads] if loads else [p.field])]
+        series = [([fit(d[0]) if d else None for d in s], None if i else [fit(d[1]) if d else None for d in s])
+                  for i, s in enumerate(data)]
+        limit = self.ncpu / scale if p.kind == "load" else 100 / scale if p.kind == "row" and scale > 100 else None
+        levels = {"g": pixels.GREEN, "y": pixels.YELLOW, "r": pixels.RED, "c": pixels.CYAN, "m": pixels.MAGENTA}
+
+        def color(i, frac):
+            if loads:
+                return pixels.OVER if frac > limit else pixels.LOAD_COLORS[i]
+            return levels[p.color(frac * scale)]
+        w, h = self.px.size(cw, rows)
+        per = w // cw
+        at = [i * per + per // 2 - 1 for i, _, _ in ticks if 0 <= i < cw]
+        key = (p.name, w, h, scale, tuple(at), repr(series))
+        self.charts.append((y, LEFT, cw, rows, key, lambda: pixels.chart(
+            w, h, series, color, at, limit, mid=p.kind == "pct", line=max(1.5, per / 5.5)), col))
 
     def peak_title(self, p, y, x, st, span):
         c, a = self.c, self.c.a
@@ -935,6 +974,11 @@ def run(scr, args, history, recorder):
         k = scr.getch()
         if k == -1:
             continue
-        if k != curses.KEY_RESIZE and ui.key(k) is False:
-            return
+        for _ in range(50):                            # a held key or the wheel: catch up, then draw once
+            if k != curses.KEY_RESIZE and ui.key(k) is False:
+                return
+            scr.timeout(0)
+            k = scr.getch()
+            if k == -1:
+                break
         ui.draw()

@@ -1,11 +1,14 @@
+import math
 import os
+import struct
 import tempfile
 import time
 import unittest
+import zlib
 from types import SimpleNamespace
 from unittest import mock
 
-from headroom import fleet, history, sampler, store, tui
+from headroom import fleet, history, pixels, sampler, store, tui
 from headroom.util import process_name, unit_id, unit_label
 from fakesys import Clock, FakeBox
 
@@ -267,6 +270,49 @@ class Rendering(unittest.TestCase):
         self.assertEqual(draw(30, 23, 22, 23)[2], ("▇", ("l15", "over")))          # the red is never left out
         self.assertEqual(draw(20, 12, 4, 20)[2], ("▅", "over"))                    # exactly at the limit counts
         self.assertEqual(draw(19, 12, 4, 20)[2], ("▃", "l1"))
+
+
+class Pixels(unittest.TestCase):
+    def rows(self, png):
+        """Decode one of our own PNGs to rows of RGBA."""
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        chunks, i = {}, 8
+        while i < len(png):
+            n, kind = struct.unpack(">I4s", png[i:i + 8])
+            chunks[kind] = png[i + 8:i + 8 + n]
+            self.assertEqual(struct.unpack(">I", png[i + 8 + n:i + 12 + n])[0], zlib.crc32(kind + chunks[kind]))
+            i += 12 + n
+        w, h = struct.unpack(">II", chunks[b"IHDR"][:8])
+        raw, pal, alpha = zlib.decompress(chunks[b"IDAT"]), chunks[b"PLTE"], chunks[b"tRNS"]
+        self.assertEqual(len(raw), h * (w + 1))
+        return [[tuple(pal[3 * c:3 * c + 3]) + (alpha[c],) for c in raw[y * (w + 1) + 1:(y + 1) * (w + 1)]] for y in range(h)]
+
+    def test_curve_stays_within_its_points_and_keeps_gaps(self):
+        ys = pixels.curve([0.0, 0.0, 1.0, 0.0, None, None, 0.5], 70)
+        self.assertEqual((min(ys[:40]), ys[40:60], ys[65]), (0.0, [None] * 20, 0.5))
+        self.assertLessEqual(max(ys[:40]), 1.0)
+        self.assertGreater(max(ys[:40]), 0.95)
+
+    def test_chart_and_cursor_slices(self):
+        chart = pixels.chart(80, 40, [([0.5] * 20, [0.9] * 20)], lambda i, f: pixels.RED if f >= .85 else pixels.GREEN)
+        full = self.rows(chart.png(0, 10, 10))
+        self.assertEqual((len(full), len(full[0])), (40, 80))
+        self.assertEqual(full[0][40][3], 0)                            # empty is transparent
+        self.assertGreater(full[20][40][1], full[20][40][0])           # the line is green
+        self.assertEqual([row[24:32] for row in full], self.rows(chart.png(3, 4, 10)))     # a slice fits the whole
+        marked = self.rows(chart.png(0, 10, 10, cursor=3))
+        self.assertGreater(marked[0][27][3], 200)
+        self.assertEqual([row[24:32] for row in marked], self.rows(chart.png(3, 4, 10, cursor=3)))
+        self.assertEqual([row[:24] for row in marked], [row[:24] for row in full])
+
+    def test_every_line_keeps_its_own_color(self):
+        busy = [0.5 + 0.45 * math.sin(i * 1.7) for i in range(200)]
+        series = [(busy, [min(1.0, v + .1) for v in busy]), ([v * .8 for v in busy], None), ([v * .6 for v in busy], None)]
+        chart = pixels.chart(1600, 200, series, lambda i, f: pixels.OVER if f > .9 else pixels.LOAD_COLORS[i], [100, 900], .9)
+        self.assertLessEqual(len(chart.pal.colors), 256)
+        seen = {c[:3] for row in self.rows(chart.png(0, 100, 100, cursor=50)) for c in row if c[3] == 255}
+        for rgb in pixels.LOAD_COLORS + (pixels.OVER, pixels.YELLOW):
+            self.assertIn(rgb, seen)
 
 
 class Fleet(unittest.TestCase):
